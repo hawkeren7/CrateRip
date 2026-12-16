@@ -1,0 +1,68 @@
+import type { CuratedPlaylistCard } from '../types/playlist.ts';
+
+export const CURATED_PLAYLISTS: CuratedPlaylistCard[] = [
+  {
+    id: '37i9dQZF1DXcBWIGoYBM5M',
+    title: "Today's Top Hits",
+    subtitle: 'Global chart leaders and new releases',
+    url: 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M',
+    accentHex: '#1DB954',
+    genre: 'Pop & Charts',
+  },
+  {
+    id: '37i9dQZF1DWWQRwui0ExPn',
+    title: 'lofi beats',
+    subtitle: 'Chill beats, lofi vibes, and focus instrumentals',
+    url: 'https://open.spotify.com/playlist/37i9dQZF1DWWQRwui0ExPn',
+    accentHex: '#38BDF8',
+    genre: 'Instrumental',
+  },
+  {
+    id: '37i9dQZF1DX4dyzvuaRJ0n',
+    title: 'mint',
+    subtitle: 'Electronic, dance, and club floor staples',
+    url: 'https://open.spotify.com/playlist/37i9dQZF1DX4dyzvuaRJ0n',
+    accentHex: '#A78BFA',
+    genre: 'Electronic',
+  },
+  {
+    id: '37i9dQZF1DX0XUsuxWHRQd',
+    title: 'RapCaviar',
+    subtitle: 'Essential hip-hop releases and heavy rotation',
+    url: 'https://open.spotify.com/playlist/37i9dQZF1DX0XUsuxWHRQd',
+    accentHex: '#F59E0B',
+    genre: 'Hip-Hop',
+  },
+  {
+    id: '37i9dQZF1DX4o1oenSJRJd',
+    title: 'All Out 2000s',
+    subtitle: 'Defining anthems from the 2000s era',
+    url: 'https://open.spotify.com/playlist/37i9dQZF1DX4o1oenSJRJd',
+    accentHex: '#F43F5E',
+    genre: 'Throwbacks',
+  },
+  {
+    id: '37i9dQZF1DXcF6B6QPhFDv',
+    title: 'Rock This',
+    subtitle: 'Modern rock, alt-guitar, and live energy',
+    url: 'https://open.spotify.com/playlist/37i9dQZF1DXcF6B6QPhFDv',
+    accentHex: '#FB7185',
+    genre: 'Rock & Alt',
+  },
+  {
+    id: '37i9dQZF1DXbITWG1ZJKYt',
+    title: 'Jazz Vibes',
+    subtitle: 'Warm jazz grooves, Rhodes keys, and upright bass',
+    url: 'https://open.spotify.com/playlist/37i9dQZF1DXbITWG1ZJKYt',
+    accentHex: '#34D399',
+    genre: 'Jazz',
+  },
+  {
+    id: '37i9dQZF1DX4WYpdgoIcn6',
+    title: 'Chill Hits',
+    subtitle: 'Laid-back vocal pop and evening acoustics',
+    url: 'https://open.spotify.com/playlist/37i9dQZF1DX4WYpdgoIcn6',
+    accentHex: '#60A5FA',
+    genre: 'Chill',
+  },
+];

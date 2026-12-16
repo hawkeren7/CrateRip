@@ -1,0 +1,6 @@
+{
+  "name": "CrateRip",
+  "description": "Spotify playlist downloader and high-bitrate audio transcoder with embedded cover art, metadata tagging, and batch ZIP export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
