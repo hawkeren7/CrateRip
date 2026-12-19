@@ -26,12 +26,19 @@ import { SidebarNav } from './components/SidebarNav.tsx';
 import { TopSearchHeader } from './components/TopSearchHeader.tsx';
 import { TrackTable } from './components/TrackTable.tsx';
 import { AUDIO_PRESET_LIST, getNextQueueIndex, getPrevQueueIndex } from './utils/audio.ts';
+import {
+  buildRecommendationQueries,
+  normalizeRecentSearches,
+  type RecommendationMoodId,
+} from './utils/recommendations.ts';
 import { parseSpotifyUrl } from './utils/spotify.ts';
 
 const STORAGE_LIKED_KEY = 'craterip_liked_tracks_v1';
 const STORAGE_CRATES_KEY = 'craterip_custom_crates_v1';
 const STORAGE_RECENT_KEY = 'craterip_recent_playlists_v1';
 const STORAGE_EQ_KEY = 'craterip_eq_gains_v1';
+const STORAGE_RECENT_SEARCHES_KEY = 'craterip_recent_searches_v1';
+const STORAGE_RECENT_TRACKS_KEY = 'craterip_recent_tracks_v1';
 
 function readStoredJson<T>(key: string, fallback: T): T {
   try {
@@ -65,6 +72,22 @@ export default function App() {
   const [recentPlaylists, setRecentPlaylists] = useState<PlaylistMetadata[]>(
     () => readStoredJson<PlaylistMetadata[]>(STORAGE_RECENT_KEY, []),
   );
+  const [recentSearches, setRecentSearches] = useState<string[]>(() =>
+    readStoredJson<string[]>(STORAGE_RECENT_SEARCHES_KEY, []),
+  );
+  const [recentTracks, setRecentTracks] = useState<TrackItem[]>(() =>
+    readStoredJson<TrackItem[]>(STORAGE_RECENT_TRACKS_KEY, []),
+  );
+
+  // Song recommendations state
+  const [recMoodId, setRecMoodId] = useState<RecommendationMoodId>('for_you');
+  const [recSeedTrack, setRecSeedTrack] = useState<TrackItem | null>(null);
+  const [recSeedQuery, setRecSeedQuery] = useState<string | null>(null);
+  const [recVariation, setRecVariation] = useState(0);
+  const [recTracks, setRecTracks] = useState<TrackItem[]>([]);
+  const [recBasisLabel, setRecBasisLabel] = useState('Starter studio picks · Like or play songs to personalize');
+  const [isLoadingRecs, setIsLoadingRecs] = useState(false);
+  const [recError, setRecError] = useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [formatId, setFormatId] = useState<AudioFormatId>('mp3_320');
@@ -95,6 +118,7 @@ export default function App() {
   const [analyserNode, setAnalyserNode] = useState<AnalyserNode | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const streamCacheRef = useRef<Map<string, ResolvedStreamResponse>>(new Map());
+  const recAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     try {
@@ -130,6 +154,125 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [eqGains]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_RECENT_SEARCHES_KEY,
+        JSON.stringify(recentSearches.slice(0, 6)),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [recentSearches]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_RECENT_TRACKS_KEY,
+        JSON.stringify(recentTracks.slice(0, 12)),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [recentTracks]);
+
+  const likedTracksRef = useRef(likedTracks);
+  const recentTracksRef = useRef(recentTracks);
+  useEffect(() => {
+    likedTracksRef.current = likedTracks;
+  }, [likedTracks]);
+  useEffect(() => {
+    recentTracksRef.current = recentTracks;
+  }, [recentTracks]);
+
+  const loadRecommendations = useCallback(
+    async (opts?: {
+      moodId?: RecommendationMoodId;
+      seedTrack?: TrackItem | null;
+      seedQuery?: string | null;
+      variation?: number;
+    }) => {
+      const nextMood = opts?.moodId ?? recMoodId;
+      const nextSeedTrack =
+        opts && 'seedTrack' in opts ? (opts.seedTrack ?? null) : recSeedTrack;
+      const nextSeedQuery =
+        opts && 'seedQuery' in opts ? (opts.seedQuery ?? null) : recSeedQuery;
+      const nextVariation = opts?.variation ?? recVariation;
+
+      const { queries, basisLabel } = buildRecommendationQueries({
+        moodId: nextMood,
+        likedTracks: likedTracksRef.current,
+        recentTracks: recentTracksRef.current,
+        seedTrack: nextSeedTrack,
+        seedQuery: nextSeedQuery,
+        variation: nextVariation,
+      });
+
+      recAbortRef.current?.abort();
+      const controller = new AbortController();
+      recAbortRef.current = controller;
+
+      setRecBasisLabel(basisLabel);
+      setIsLoadingRecs(true);
+      setRecError(null);
+
+      try {
+        const excludeIds = nextSeedTrack
+          ? [nextSeedTrack.id]
+          : likedTracksRef.current.slice(0, 40).map((t) => t.id);
+
+        const res = await fetch('/api/recommendations', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ queries, excludeIds, limit: 12 }),
+        });
+        const data = (await res.json()) as {
+          tracks?: TrackItem[];
+          error?: string;
+        };
+        if (controller.signal.aborted) return;
+        if (!res.ok || !data.tracks) {
+          throw new Error(data.error || 'Could not load recommendations.');
+        }
+        setRecTracks(data.tracks);
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setRecError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load song recommendations.',
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoadingRecs(false);
+        }
+      }
+    },
+    [recMoodId, recSeedTrack, recSeedQuery, recVariation],
+  );
+
+  // Fetch initial recommendations on mount
+  useEffect(() => {
+    void loadRecommendations();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleFindSimilarTrack = useCallback(
+    (track: TrackItem) => {
+      setRecSeedTrack(track);
+      setRecSeedQuery(null);
+      setRecVariation(0);
+      setActiveTab('discover');
+      void loadRecommendations({
+        seedTrack: track,
+        seedQuery: null,
+        variation: 0,
+      });
+    },
+    [loadRecommendations],
+  );
 
   const likedIds = useMemo(
     () => new Set(likedTracks.map((t) => t.id)),
@@ -185,46 +328,50 @@ export default function App() {
     }
   }, []);
 
-  const handleOmniSubmit = useCallback(async () => {
-    const trimmed = queryInput.trim();
-    setTopBarError(null);
-    if (!trimmed) {
-      setTopBarError('Enter a song/artist search query or paste a Spotify URL.');
-      return;
-    }
-
-    if (
-      trimmed.includes('open.spotify.com') ||
-      trimmed.startsWith('spotify:') ||
-      trimmed.startsWith('http://') ||
-      trimmed.startsWith('https://')
-    ) {
-      await loadSpotifyUrl(trimmed);
-      return;
-    }
-
-    setIsLoadingTopBar(true);
-    setSearchQueryLabel(trimmed);
-    setActiveTab('discover');
-    try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}`);
-      const data = (await res.json()) as {
-        tracks?: TrackItem[];
-        error?: string;
-      };
-      if (!res.ok || !data.tracks) {
-        throw new Error(data.error || 'Catalog search failed.');
+  const handleOmniSubmit = useCallback(
+    async (overrideQuery?: string) => {
+      const trimmed = (overrideQuery ?? queryInput).trim();
+      setTopBarError(null);
+      if (!trimmed) {
+        setTopBarError('Enter a song/artist search query or paste a Spotify URL.');
+        return;
       }
-      setSearchResults(data.tracks);
-      setSelectedIds(new Set());
-    } catch (err) {
-      setTopBarError(
-        err instanceof Error ? err.message : 'Catalog search failed.',
-      );
-    } finally {
-      setIsLoadingTopBar(false);
-    }
-  }, [queryInput, loadSpotifyUrl]);
+
+      if (
+        trimmed.includes('open.spotify.com') ||
+        trimmed.startsWith('spotify:') ||
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://')
+      ) {
+        await loadSpotifyUrl(trimmed);
+        return;
+      }
+
+      setRecentSearches((prev) => normalizeRecentSearches(prev, trimmed));
+      setIsLoadingTopBar(true);
+      setSearchQueryLabel(trimmed);
+      setActiveTab('discover');
+      try {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}`);
+        const data = (await res.json()) as {
+          tracks?: TrackItem[];
+          error?: string;
+        };
+        if (!res.ok || !data.tracks) {
+          throw new Error(data.error || 'Catalog search failed.');
+        }
+        setSearchResults(data.tracks);
+        setSelectedIds(new Set());
+      } catch (err) {
+        setTopBarError(
+          err instanceof Error ? err.message : 'Catalog search failed.',
+        );
+      } finally {
+        setIsLoadingTopBar(false);
+      }
+    },
+    [queryInput, loadSpotifyUrl],
+  );
 
   // Poll active download job
   useEffect(() => {
@@ -266,6 +413,9 @@ export default function App() {
       const idxInContext = contextTracks.findIndex((t) => t.id === track.id);
       setPlayQueue(contextTracks);
       setQueueIndex(idxInContext >= 0 ? idxInContext : 0);
+      setRecentTracks((prev) =>
+        [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 12),
+      );
 
       if (isTranscoded && activeJob) {
         setAudioItem({
@@ -709,13 +859,22 @@ export default function App() {
         <TopSearchHeader
           queryInput={queryInput}
           onQueryChange={setQueryInput}
-          onSubmitQuery={() => void handleOmniSubmit()}
+          onSubmitQuery={(override) => void handleOmniSubmit(override)}
           isLoading={isLoadingTopBar}
           error={topBarError}
           onOpenMobileNav={() => setIsMobileNavOpen(true)}
           isEqDrawerOpen={isEqDrawerOpen}
           onToggleEqDrawer={() => setIsEqDrawerOpen((o) => !o)}
           hasActiveAudio={Boolean(audioItem)}
+          recentSearches={recentSearches}
+          onClearRecentSearches={() => setRecentSearches([])}
+          onPlaySuggestedTrack={(track, allSuggestions) => {
+            setRecentSearches((prev) =>
+              normalizeRecentSearches(prev, queryInput),
+            );
+            void startPlaybackFromTrack(track, null, allSuggestions);
+          }}
+          onFindSimilarTrack={handleFindSimilarTrack}
         />
 
         <main className="mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6 space-y-6 flex-1">
@@ -761,6 +920,59 @@ export default function App() {
                 );
               }}
               isStartingJob={isStartingJob}
+              onClearSearch={() => {
+                setSearchQueryLabel(null);
+                setSearchResults([]);
+                setQueryInput('');
+                setTopBarError(null);
+              }}
+              recMoodId={recMoodId}
+              onSelectRecMood={(moodId) => {
+                setRecMoodId(moodId);
+                setRecSeedTrack(null);
+                setRecSeedQuery(null);
+                setRecVariation(0);
+                void loadRecommendations({
+                  moodId,
+                  seedTrack: null,
+                  seedQuery: null,
+                  variation: 0,
+                });
+              }}
+              recSeedTrack={recSeedTrack}
+              recSeedQuery={recSeedQuery}
+              onSubmitRecSeedQuery={(q) => {
+                setRecSeedQuery(q);
+                setRecSeedTrack(null);
+                setRecVariation(0);
+                setRecentSearches((prev) => normalizeRecentSearches(prev, q));
+                void loadRecommendations({
+                  seedQuery: q,
+                  seedTrack: null,
+                  variation: 0,
+                });
+              }}
+              onClearRecSeed={() => {
+                setRecSeedTrack(null);
+                setRecSeedQuery(null);
+                setRecVariation(0);
+                void loadRecommendations({
+                  seedTrack: null,
+                  seedQuery: null,
+                  variation: 0,
+                });
+              }}
+              recBasisLabel={recBasisLabel}
+              recTracks={recTracks}
+              isLoadingRecs={isLoadingRecs}
+              recError={recError}
+              onRefreshRecs={() => {
+                const nextVar = recVariation + 1;
+                setRecVariation(nextVar);
+                void loadRecommendations({ variation: nextVar });
+              }}
+              onPlayAllRecs={(tracks) => handlePlayAll(tracks, false)}
+              onFindSimilarTrack={handleFindSimilarTrack}
             />
           )}
 

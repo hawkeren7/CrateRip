@@ -1,4 +1,4 @@
-import { ArrowUpRight, Disc3, Download, Play } from 'lucide-react';
+import { ArrowUpRight, Disc3, Download, Play, X } from 'lucide-react';
 import { CURATED_PLAYLISTS } from '../data/curatedPlaylists.ts';
 import type {
   AudioFormatId,
@@ -10,6 +10,8 @@ import type {
   TrackItem,
 } from '../types/playlist.ts';
 import { AUDIO_PRESET_LIST } from '../utils/audio.ts';
+import type { RecommendationMoodId } from '../utils/recommendations.ts';
+import { RecommendationsSection } from './RecommendationsSection.tsx';
 import { TrackTable } from './TrackTable.tsx';
 
 interface DiscoverViewProps {
@@ -40,6 +42,20 @@ interface DiscoverViewProps {
   onSourceModeChange: (val: AudioSourceMode) => void;
   onDownloadSearchSelection: () => void;
   isStartingJob: boolean;
+  onClearSearch: () => void;
+  recMoodId: RecommendationMoodId;
+  onSelectRecMood: (moodId: RecommendationMoodId) => void;
+  recSeedTrack: TrackItem | null;
+  recSeedQuery: string | null;
+  onSubmitRecSeedQuery: (query: string) => void;
+  onClearRecSeed: () => void;
+  recBasisLabel: string;
+  recTracks: TrackItem[];
+  isLoadingRecs: boolean;
+  recError: string | null;
+  onRefreshRecs: () => void;
+  onPlayAllRecs: (tracks: TrackItem[]) => void;
+  onFindSimilarTrack: (track: TrackItem) => void;
 }
 
 export function DiscoverView({
@@ -66,6 +82,20 @@ export function DiscoverView({
   onSourceModeChange,
   onDownloadSearchSelection,
   isStartingJob,
+  onClearSearch,
+  recMoodId,
+  onSelectRecMood,
+  recSeedTrack,
+  recSeedQuery,
+  onSubmitRecSeedQuery,
+  onClearRecSeed,
+  recBasisLabel,
+  recTracks,
+  isLoadingRecs,
+  recError,
+  onRefreshRecs,
+  onPlayAllRecs,
+  onFindSimilarTrack,
 }: DiscoverViewProps) {
   const selectedSearchCount = searchResults.filter((t) =>
     selectedIds.has(t.id),
@@ -77,9 +107,19 @@ export function DiscoverView({
         <section className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="font-display text-xl font-semibold text-white">
-                Search results for &ldquo;{searchQueryLabel}&rdquo;
-              </h2>
+              <div className="flex items-center gap-2.5">
+                <h2 className="font-display text-xl font-semibold text-white">
+                  Search results for &ldquo;{searchQueryLabel}&rdquo;
+                </h2>
+                <button
+                  type="button"
+                  onClick={onClearSearch}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-[#12161B] px-2 py-1 text-[11px] font-medium text-[#9CA3AF] hover:text-white cursor-pointer"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                  <span>Clear</span>
+                </button>
+              </div>
               <p className="mt-0.5 text-xs text-[#9CA3AF]">
                 {isSearching
                   ? 'Searching catalog...'
@@ -208,6 +248,29 @@ export function DiscoverView({
           </div>
         </section>
       )}
+
+      <RecommendationsSection
+        moodId={recMoodId}
+        onSelectMood={onSelectRecMood}
+        seedTrack={recSeedTrack}
+        seedQuery={recSeedQuery}
+        onSubmitSeedQuery={onSubmitRecSeedQuery}
+        onClearSeed={onClearRecSeed}
+        basisLabel={recBasisLabel}
+        tracks={recTracks}
+        isLoading={isLoadingRecs}
+        error={recError}
+        onRefresh={onRefreshRecs}
+        onPlayTrack={(t, ctx) => onPlayTrack(t, null, ctx)}
+        onPlayAll={onPlayAllRecs}
+        onFindSimilar={onFindSimilarTrack}
+        playingTrackKey={playingTrackKey}
+        isAudioPlaying={isAudioPlaying}
+        likedIds={likedIds}
+        onToggleLike={onToggleLike}
+        crates={crates}
+        onAddToCrate={onAddToCrate}
+      />
 
       {recentPlaylists.length > 0 && (
         <section className="space-y-3">

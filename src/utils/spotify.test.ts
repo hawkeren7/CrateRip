@@ -21,6 +21,13 @@ import {
   extractYouTubeMusicCandidates,
   pickBestFullTrackCandidate,
 } from './audio.ts';
+import {
+  buildRecommendationQueries,
+  dedupeAndFilterRecommendations,
+  normalizeRecentSearches,
+  roundRobinMergeTracks,
+} from './recommendations.ts';
+import type { TrackItem } from '../types/playlist.ts';
 
 test('parseSpotifyUrl parses playlist, album, track, intl paths, and URIs', () => {
   const pl = parseSpotifyUrl(
@@ -280,5 +287,86 @@ test('extractYouTubeMusicCandidates and pickBestFullTrackCandidate prefer clean 
     validateTrustedPreviewAudioUrl('https://aac.saavncdn.com/123/song_320.mp4'),
     'https://aac.saavncdn.com/123/song_320.mp4',
   );
+});
+
+test('buildRecommendationQueries personalizes from liked/recent artists and custom seeds', () => {
+  const sampleTrack: TrackItem = {
+    id: 'it_100',
+    uri: 'itunes:track:100',
+    trackNumber: 1,
+    title: 'After Hours',
+    artist: 'The Weeknd, Metro Boomin',
+    album: 'After Hours',
+    durationMs: 360000,
+    explicit: true,
+    coverArtUrl: null,
+    audioPreviewUrl: null,
+  };
+
+  const fromLiked = buildRecommendationQueries({
+    moodId: 'for_you',
+    likedTracks: [sampleTrack],
+    recentTracks: [],
+  });
+  assert.deepEqual(fromLiked.queries, ['The Weeknd']);
+  assert.ok(fromLiked.basisLabel.includes('The Weeknd'));
+
+  const fromSeed = buildRecommendationQueries({
+    moodId: 'chill',
+    likedTracks: [],
+    recentTracks: [],
+    seedQuery: 'Daft Punk',
+  });
+  assert.deepEqual(fromSeed.queries, ['Daft Punk', 'Daft Punk mix']);
+  assert.ok(fromSeed.basisLabel.includes('Daft Punk'));
+
+  const fromTrack = buildRecommendationQueries({
+    moodId: 'trending',
+    likedTracks: [],
+    recentTracks: [],
+    seedTrack: sampleTrack,
+  });
+  assert.equal(fromTrack.queries[0], 'The Weeknd');
+  assert.ok(fromTrack.basisLabel.includes('After Hours'));
+});
+
+test('roundRobinMergeTracks, dedupeAndFilterRecommendations, and normalizeRecentSearches work cleanly', () => {
+  const mk = (id: string, title: string, artist: string): TrackItem => ({
+    id,
+    uri: `itunes:track:${id}`,
+    trackNumber: 1,
+    title,
+    artist,
+    album: 'Album',
+    durationMs: 200000,
+    explicit: false,
+    coverArtUrl: null,
+    audioPreviewUrl: null,
+  });
+
+  const merged = roundRobinMergeTracks([
+    [mk('1', 'Song A', 'Artist 1'), mk('2', 'Song A (Live)', 'Artist 1')],
+    [mk('3', 'Song B', 'Artist 2'), mk('4', 'Song C', 'Artist 3')],
+  ]);
+  assert.deepEqual(merged.map((t) => t.id), ['1', '3', '2', '4']);
+
+  const deduped = dedupeAndFilterRecommendations(
+    merged,
+    new Set(['3']),
+    new Set(),
+    10,
+  );
+  // '3' excluded by ID; '2' deduped against '1' by normalized title+artist
+  assert.deepEqual(deduped.map((t) => t.id), ['1', '4']);
+  assert.deepEqual(deduped.map((t) => t.trackNumber), [1, 2]);
+
+  const history = normalizeRecentSearches(
+    ['Coldplay', 'SZA', 'Daft Punk', 'Drake', 'Dua Lipa', 'Kendrick'],
+    'sza',
+    6,
+  );
+  assert.equal(history.length, 6);
+  assert.equal(history[0], 'sza');
+  assert.equal(history.filter((x) => x.toLowerCase() === 'sza').length, 1);
 });
 

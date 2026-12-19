@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
@@ -34,12 +35,20 @@ import {
   validateSpotifyCdnUrl,
   validateTrustedPreviewAudioUrl,
 } from '../src/utils/spotify.ts';
+import {
+  dedupeAndFilterRecommendations,
+  roundRobinMergeTracks,
+} from '../src/utils/recommendations.ts';
 
 const execFileAsync = promisify(execFile);
 
-const JOBS_ROOT = path.resolve('/tmp/craterip-jobs');
-const BIN_DIR = path.resolve('/tmp/craterip-bin');
-const YT_DLP_PATH = path.join(BIN_DIR, 'yt-dlp');
+const IS_WIN = process.platform === 'win32';
+const JOBS_ROOT = path.join(os.tmpdir(), 'craterip-jobs');
+const BIN_DIR = path.join(os.tmpdir(), 'craterip-bin');
+const YT_DLP_PATH = path.join(BIN_DIR, IS_WIN ? 'yt-dlp.exe' : 'yt-dlp');
+const YT_DLP_DOWNLOAD_URL = IS_WIN
+  ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
+  : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux';
 const JOB_TTL_MS = 30 * 60 * 1000;
 const MAX_TRACKS_PER_JOB = 100;
 const MAX_CONCURRENT_JOBS = 6;
@@ -238,16 +247,20 @@ export async function fetchSpotifyPlaylist(rawUrl: string): Promise<PlaylistMeta
   return metadata;
 }
 
-export async function searchMusicCatalog(rawQuery: string): Promise<TrackItem[]> {
+export async function searchMusicCatalog(
+  rawQuery: string,
+  limit = 25,
+): Promise<TrackItem[]> {
   const q = stripControlChars(rawQuery, 100);
   if (q.length < 2) {
     throw new Error('Enter at least 2 characters to search songs or artists.');
   }
 
+  const safeLimit = Math.max(1, Math.min(25, Math.floor(Number(limit) || 25)));
   const cacheKey = q.toLowerCase();
   const cached = searchCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < 5 * 60 * 1000) {
-    return cached.tracks;
+    return cached.tracks.slice(0, safeLimit);
   }
 
   const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
@@ -293,19 +306,62 @@ export async function searchMusicCatalog(rawQuery: string): Promise<TrackItem[]>
     });
 
   searchCache.set(cacheKey, { fetchedAt: Date.now(), tracks });
-  return tracks;
+  return tracks.slice(0, safeLimit);
+}
+
+export async function fetchRecommendedTracks(params: {
+  queries: string[];
+  excludeIds?: string[];
+  limit?: number;
+}): Promise<{ tracks: TrackItem[]; usedQueries: string[] }> {
+  const safeQueries = Array.from(
+    new Set(
+      (params.queries ?? [])
+        .map((q) => stripControlChars(String(q || ''), 80))
+        .filter((q) => q.length >= 2),
+    ),
+  ).slice(0, 3);
+
+  if (safeQueries.length === 0) {
+    throw new Error('Provide at least one artist, song, or mood seed.');
+  }
+
+  const safeLimit = Math.max(1, Math.min(24, Math.floor(Number(params.limit) || 12)));
+  const excludeIds = new Set(
+    (params.excludeIds ?? [])
+      .filter((id) => typeof id === 'string' && id.length <= 80)
+      .slice(0, 200),
+  );
+
+  const settled = await Promise.allSettled(
+    safeQueries.map((q) => searchMusicCatalog(q, 12)),
+  );
+  const groups = settled
+    .filter((r): r is PromiseFulfilledResult<TrackItem[]> => r.status === 'fulfilled')
+    .map((r) => r.value);
+
+  if (groups.length === 0) {
+    throw new Error('Recommendations are temporarily unavailable.');
+  }
+
+  const merged = roundRobinMergeTracks(groups);
+  const tracks = dedupeAndFilterRecommendations(
+    merged,
+    excludeIds,
+    new Set<string>(),
+    safeLimit,
+  );
+
+  return { tracks, usedQueries: safeQueries };
 }
 
 async function ensureYtDlpBinary(): Promise<string> {
   try {
-    await fs.access(YT_DLP_PATH, fs.constants.X_OK);
+    await fs.access(YT_DLP_PATH, IS_WIN ? fs.constants.F_OK : fs.constants.X_OK);
     return YT_DLP_PATH;
   } catch {
     await fs.mkdir(BIN_DIR, { recursive: true });
-    const res = await fetchWithTimeout(
-      'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux',
-      45000,
-    );
+    const res = await fetchWithTimeout(YT_DLP_DOWNLOAD_URL, 45000);
     if (!res.ok || !res.body) {
       throw new Error('Could not initialize yt-dlp audio resolver');
     }
@@ -314,7 +370,9 @@ async function ensureYtDlpBinary(): Promise<string> {
       Readable.fromWeb(res.body as unknown as import('stream/web').ReadableStream),
       createWriteStream(tmpBin, { mode: 0o755 }),
     );
-    await fs.chmod(tmpBin, 0o755);
+    if (!IS_WIN) {
+      await fs.chmod(tmpBin, 0o755);
+    }
     await fs.rename(tmpBin, YT_DLP_PATH);
     return YT_DLP_PATH;
   }
@@ -880,8 +938,11 @@ async function processSingleTrack(
     trackState.error = null;
   } catch (err) {
     trackState.status = 'failed';
-    trackState.error =
+    const rawMsg =
       err instanceof Error ? err.message : 'Audio transcoding failed.';
+    trackState.error = rawMsg.includes('ENOENT')
+      ? 'FFmpeg not found on system PATH. Install FFmpeg (e.g. winget install Gyan.FFmpeg) to transcode tracks.'
+      : rawMsg;
   } finally {
     if (downloadedInputPath) {
       await fs.unlink(downloadedInputPath).catch(() => {});
