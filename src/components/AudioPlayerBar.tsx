@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Film,
   Heart,
@@ -6,6 +6,7 @@ import {
   Loader2,
   Pause,
   Play,
+  Radio,
   Repeat,
   Repeat1,
   Shuffle,
@@ -32,6 +33,7 @@ export interface ActiveAudioItem {
   coverArtUrl: string | null;
   sourceNote: string;
   isResolving?: boolean;
+  initialDurationSec?: number;
 }
 
 interface YTPlayerInstance {
@@ -104,8 +106,6 @@ function loadYouTubeIframeApi(): Promise<YTNamespace> {
 interface AudioPlayerBarProps {
   item: ActiveAudioItem | null;
   isPlaying: boolean;
-  currentTimeSec: number;
-  durationSec: number;
   volume: number;
   isMuted: boolean;
   shuffle: boolean;
@@ -114,7 +114,6 @@ interface AudioPlayerBarProps {
   isEqDrawerOpen: boolean;
   eqGains: number[];
   onPlayStateChange: (playing: boolean) => void;
-  onTimeUpdate: (current: number, duration: number) => void;
   onVolumeChange: (vol: number) => void;
   onToggleMute: () => void;
   onToggleShuffle: () => void;
@@ -124,16 +123,15 @@ interface AudioPlayerBarProps {
   onEnded: () => void;
   onFallbackToPreview: () => void;
   onToggleLikeCurrent: () => void;
+  onStartRadioCurrent?: (durationSec: number) => void;
   onToggleEqDrawer: () => void;
   onAnalyserReady: (node: AnalyserNode | null) => void;
   onClose: () => void;
 }
 
-export function AudioPlayerBar({
+export const AudioPlayerBar = memo(function AudioPlayerBar({
   item,
   isPlaying,
-  currentTimeSec,
-  durationSec,
   volume,
   isMuted,
   shuffle,
@@ -142,7 +140,6 @@ export function AudioPlayerBar({
   isEqDrawerOpen,
   eqGains,
   onPlayStateChange,
-  onTimeUpdate,
   onVolumeChange,
   onToggleMute,
   onToggleShuffle,
@@ -152,6 +149,7 @@ export function AudioPlayerBar({
   onEnded,
   onFallbackToPreview,
   onToggleLikeCurrent,
+  onStartRadioCurrent,
   onToggleEqDrawer,
   onAnalyserReady,
   onClose,
@@ -168,14 +166,59 @@ export function AudioPlayerBar({
   const ytCandidateIndexRef = useRef(0);
   const [showVideoStage, setShowVideoStage] = useState(false);
 
+  // Playback progress lives locally so high-frequency time updates never re-render App or track lists
+  const [timeState, setTimeState] = useState<{ current: number; duration: number }>({
+    current: 0,
+    duration: 0,
+  });
+  const currentTimeSec = timeState.current;
+  const durationSec = timeState.duration;
+
+  const updateTime = useCallback((nextCur: number, nextDur: number, force = false) => {
+    setTimeState((prev) => {
+      const safeCur = Number.isFinite(nextCur) ? Math.max(0, nextCur) : prev.current;
+      const safeDur = Number.isFinite(nextDur) && nextDur > 0 ? nextDur : prev.duration;
+      if (
+        !force &&
+        Math.abs(safeCur - prev.current) < 0.45 &&
+        Math.abs(safeDur - prev.duration) < 0.5
+      ) {
+        return prev;
+      }
+      return { current: safeCur, duration: safeDur };
+    });
+  }, []);
+
+  useEffect(() => {
+    setTimeState({
+      current: 0,
+      duration: item?.initialDurationSec ?? 0,
+    });
+  }, [item?.key]);
+
+  useEffect(() => {
+    if (item?.initialDurationSec && item.initialDurationSec > 0) {
+      setTimeState((prev) =>
+        prev.duration === 0
+          ? { current: prev.current, duration: item.initialDurationSec! }
+          : prev,
+      );
+    }
+  }, [item?.initialDurationSec]);
+
   const latestRef = useRef({
     item,
     isPlaying,
     volume,
     isMuted,
+    durationSec,
+    currentTimeSec,
     onPlayStateChange,
-    onTimeUpdate,
+    onTimeUpdate: updateTime,
+    onPrev,
+    onNext,
     onEnded,
+    onClose,
     onFallbackToPreview,
   });
   latestRef.current = {
@@ -183,9 +226,14 @@ export function AudioPlayerBar({
     isPlaying,
     volume,
     isMuted,
+    durationSec,
+    currentTimeSec,
     onPlayStateChange,
-    onTimeUpdate,
+    onTimeUpdate: updateTime,
+    onPrev,
+    onNext,
     onEnded,
+    onClose,
     onFallbackToPreview,
   };
 
@@ -429,7 +477,7 @@ export function AudioPlayerBar({
       } catch {
         // Ignore
       }
-    }, 350);
+    }, 500);
     return () => clearInterval(timer);
   }, [item, isPlaying]);
 
@@ -446,6 +494,116 @@ export function AudioPlayerBar({
     };
   }, []);
 
+  // Web Media Session API (lock-screen controls, Windows SMTC media keys, mobile browsers)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
+      return;
+    }
+    const ms = navigator.mediaSession;
+    if (!item) {
+      ms.metadata = null;
+      ms.playbackState = 'none';
+      return;
+    }
+    if (typeof MediaMetadata !== 'undefined') {
+      ms.metadata = new MediaMetadata({
+        title: item.title,
+        artist: item.artist,
+        album: item.sourceNote || 'CrateRip',
+        artwork: item.coverArtUrl
+          ? [{ src: item.coverArtUrl, sizes: '512x512' }]
+          : [],
+      });
+    }
+    ms.playbackState = isPlaying ? 'playing' : 'paused';
+  }, [item?.trackId, item?.title, item?.artist, item?.coverArtUrl, item?.sourceNote, isPlaying]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
+      return;
+    }
+    const ms = navigator.mediaSession;
+    const safeSet = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null,
+    ) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Unsupported action on this browser
+      }
+    };
+    safeSet('play', () => latestRef.current.onPlayStateChange(true));
+    safeSet('pause', () => latestRef.current.onPlayStateChange(false));
+    safeSet('previoustrack', () => latestRef.current.onPrev());
+    safeSet('nexttrack', () => latestRef.current.onNext());
+    safeSet('seekto', (details) => {
+      if (typeof details.seekTime !== 'number') return;
+      const cur = latestRef.current;
+      if (cur.item?.mode === 'youtube' && ytPlayerRef.current && ytReadyRef.current) {
+        ytPlayerRef.current.seekTo(details.seekTime, true);
+        cur.onTimeUpdate(details.seekTime, cur.durationSec);
+      } else if (audioRef.current) {
+        audioRef.current.currentTime = details.seekTime;
+      }
+    });
+    return () => {
+      safeSet('play', null);
+      safeSet('pause', null);
+      safeSet('previoustrack', null);
+      safeSet('nexttrack', null);
+      safeSet('seekto', null);
+    };
+  }, []);
+
+  // Android native background playback service bridge (foreground notification + WakeLock + MediaSession)
+  useEffect(() => {
+    const win = window as unknown as {
+      CrateRipNative?: { updatePlaybackState?: (json: string) => void };
+      __crateripMediaAction?: (action: string) => void;
+    };
+    win.__crateripMediaAction = (action: string) => {
+      const cur = latestRef.current;
+      if (action === 'play') cur.onPlayStateChange(true);
+      else if (action === 'pause') cur.onPlayStateChange(false);
+      else if (action === 'toggle') cur.onPlayStateChange(!cur.isPlaying);
+      else if (action === 'next') cur.onNext();
+      else if (action === 'prev') cur.onPrev();
+      else if (action === 'close') cur.onClose();
+    };
+    return () => {
+      delete win.__crateripMediaAction;
+    };
+  }, []);
+
+  useEffect(() => {
+    const win = window as unknown as {
+      CrateRipNative?: { updatePlaybackState?: (json: string) => void };
+    };
+    const bridge = win.CrateRipNative?.updatePlaybackState;
+    if (!bridge) return;
+    try {
+      bridge(
+        JSON.stringify(
+          item
+            ? {
+                active: true,
+                playing: isPlaying,
+                title: item.title,
+                artist: item.artist,
+                sourceNote: item.sourceNote,
+                coverArtUrl: item.coverArtUrl || '',
+                durationSec: Math.round(latestRef.current.durationSec || 0),
+                positionSec: Math.round(latestRef.current.currentTimeSec || 0),
+              }
+            : { active: false, playing: false },
+        ),
+      );
+    } catch {
+      // Ignore bridge errors outside Android
+    }
+  }, [item?.trackId, item?.title, item?.artist, item?.coverArtUrl, item?.sourceNote, isPlaying]);
+
   if (!item) return null;
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -453,9 +611,10 @@ export function AudioPlayerBar({
     if (!Number.isFinite(nextSec)) return;
     if (item.mode === 'youtube' && ytPlayerRef.current && ytReadyRef.current) {
       ytPlayerRef.current.seekTo(nextSec, true);
-      onTimeUpdate(nextSec, durationSec);
+      updateTime(nextSec, durationSec, true);
     } else if (audioRef.current) {
       audioRef.current.currentTime = nextSec;
+      updateTime(nextSec, audioRef.current.duration || durationSec, true);
     }
   };
 
@@ -490,7 +649,7 @@ export function AudioPlayerBar({
 
       <aside
         aria-label="Audio playback bar"
-        className="fixed bottom-0 inset-x-0 z-50 border-t border-white/12 bg-[#0D1117]/98 backdrop-blur-md"
+        className="fixed bottom-0 inset-x-0 z-50 border-t border-white/12 bg-[#0D1117]"
       >
         <audio
           ref={audioRef}
@@ -512,12 +671,12 @@ export function AudioPlayerBar({
           onTimeUpdate={(e) => {
             if (item.mode !== 'audio') return;
             const el = e.currentTarget;
-            onTimeUpdate(el.currentTime, el.duration || 0);
+            updateTime(el.currentTime, el.duration || 0);
           }}
           onLoadedMetadata={(e) => {
             if (item.mode !== 'audio') return;
             const el = e.currentTarget;
-            onTimeUpdate(el.currentTime, el.duration || 0);
+            updateTime(el.currentTime, el.duration || 0, true);
           }}
         />
 
@@ -565,6 +724,17 @@ export function AudioPlayerBar({
                 aria-hidden="true"
               />
             </button>
+            {onStartRadioCurrent && (
+              <button
+                type="button"
+                aria-label="Start Song Radio for current track"
+                title="Go to Song Radio"
+                onClick={() => onStartRadioCurrent(durationSec)}
+                className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#9CA3AF] hover:text-[#4ADE80] transition-colors cursor-pointer"
+              >
+                <Radio className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           {/* Center: Transport & Seek */}
@@ -726,4 +896,4 @@ export function AudioPlayerBar({
       </aside>
     </>
   );
-}
+});

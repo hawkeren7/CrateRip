@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { ListMusic, Play, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import type { PlaybackEngineMode, TrackItem } from '../types/playlist.ts';
 import { EQ_BANDS_HZ, EQ_PRESETS } from '../utils/audio.ts';
@@ -18,7 +18,7 @@ interface NowPlayingDrawerProps {
   activeMode?: PlaybackEngineMode | null;
 }
 
-export function NowPlayingDrawer({
+export const NowPlayingDrawer = memo(function NowPlayingDrawer({
   isOpen,
   onClose,
   queue,
@@ -33,6 +33,7 @@ export function NowPlayingDrawer({
 }: NowPlayingDrawerProps) {
   const [tab, setTab] = useState<'queue' | 'eq'>('queue');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const freqBufferRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
 
   useEffect(() => {
     if (!isOpen || tab !== 'eq') return;
@@ -56,7 +57,15 @@ export function NowPlayingDrawer({
       const barWidth = (width - gap * (barCount - 1)) / barCount;
 
       if (analyserNode && isPlaying && !prefersReducedMotion) {
-        const data = new Uint8Array(analyserNode.frequencyBinCount);
+        if (
+          !freqBufferRef.current ||
+          freqBufferRef.current.length !== analyserNode.frequencyBinCount
+        ) {
+          freqBufferRef.current = new Uint8Array(
+            analyserNode.frequencyBinCount,
+          );
+        }
+        const data = freqBufferRef.current;
         analyserNode.getByteFrequencyData(data);
         const step = Math.max(1, Math.floor(data.length / barCount));
 
@@ -285,4 +294,4 @@ export function NowPlayingDrawer({
       )}
     </aside>
   );
-}
+});

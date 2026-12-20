@@ -14,6 +14,7 @@ export type RepeatMode = 'off' | 'all' | 'one';
 export type WorkspaceTab =
   | 'discover'
   | 'playlist'
+  | 'radio'
   | 'liked'
   | 'crate'
   | 'queue'

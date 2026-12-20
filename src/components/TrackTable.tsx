@@ -7,10 +7,11 @@ import {
   Pause,
   Play,
   Plus,
+  Radio,
   Search,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CustomCrate,
   DownloadJobState,
@@ -37,9 +38,10 @@ interface TrackTableProps {
   crates: CustomCrate[];
   onAddToCrate: (crateId: string, track: TrackItem) => void;
   onRemoveFromCurrentCrate?: (trackId: string) => void;
+  onStartRadio?: (track: TrackItem) => void;
 }
 
-export function TrackTable({
+export const TrackTable = memo(function TrackTable({
   tracks,
   selectedIds,
   onToggleTrack,
@@ -54,6 +56,7 @@ export function TrackTable({
   crates,
   onAddToCrate,
   onRemoveFromCurrentCrate,
+  onStartRadio,
 }: TrackTableProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -297,6 +300,8 @@ export function TrackTable({
                             '/src/assets/images/default_album_cover_1797432144430.jpg'
                           }
                           alt={`${track.title} cover`}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="h-9 w-9 shrink-0 rounded object-cover border border-white/8 bg-[#0B0E11]"
                           onError={(e) => {
@@ -408,6 +413,18 @@ export function TrackTable({
                           />
                         </button>
 
+                        {onStartRadio && (
+                          <button
+                            type="button"
+                            aria-label={`Start Song Radio for ${track.title}`}
+                            title="Go to Song Radio"
+                            onClick={() => onStartRadio(track)}
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-white/10 bg-[#171C23] text-[#9CA3AF] hover:border-[#1DB954]/50 hover:text-[#4ADE80] transition-colors cursor-pointer"
+                          >
+                            <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+
                         {crates.length > 0 && !onRemoveFromCurrentCrate && (
                           <div className="relative" data-crate-menu-root>
                             <button
@@ -508,4 +525,4 @@ export function TrackTable({
       )}
     </div>
   );
-}
+});

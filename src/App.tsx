@@ -23,12 +23,17 @@ import { NowPlayingDrawer } from './components/NowPlayingDrawer.tsx';
 import { PlaylistHeader } from './components/PlaylistHeader.tsx';
 import { QueuePanel } from './components/QueuePanel.tsx';
 import { SidebarNav } from './components/SidebarNav.tsx';
+import { SongRadioView } from './components/SongRadioView.tsx';
 import { TopSearchHeader } from './components/TopSearchHeader.tsx';
 import { TrackTable } from './components/TrackTable.tsx';
+import { RECOMMENDED_PLAYLIST_CATALOG } from './data/curatedPlaylists.ts';
 import { AUDIO_PRESET_LIST, getNextQueueIndex, getPrevQueueIndex } from './utils/audio.ts';
 import {
   buildRecommendationQueries,
+  buildSongRadioQueries,
+  getRecommendedPlaylists,
   normalizeRecentSearches,
+  type PlaylistRecCategory,
   type RecommendationMoodId,
 } from './utils/recommendations.ts';
 import { parseSpotifyUrl } from './utils/spotify.ts';
@@ -89,6 +94,20 @@ export default function App() {
   const [isLoadingRecs, setIsLoadingRecs] = useState(false);
   const [recError, setRecError] = useState<string | null>(null);
 
+  // Song Radio state
+  const [radioSeedTrack, setRadioSeedTrack] = useState<TrackItem | null>(null);
+  const [radioSubtitle, setRadioSubtitle] = useState('');
+  const [radioTracks, setRadioTracks] = useState<TrackItem[]>([]);
+  const [radioVariation, setRadioVariation] = useState(0);
+  const [isLoadingRadio, setIsLoadingRadio] = useState(false);
+  const [radioError, setRadioError] = useState<string | null>(null);
+  const radioAbortRef = useRef<AbortController | null>(null);
+
+  // Playlist recommendations state
+  const [playlistRecCategory, setPlaylistRecCategory] =
+    useState<PlaylistRecCategory>('for_you');
+  const [playlistRecVariation, setPlaylistRecVariation] = useState(0);
+
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [formatId, setFormatId] = useState<AudioFormatId>('mp3_320');
   const [sourceMode, setSourceMode] = useState<AudioSourceMode>('auto');
@@ -106,7 +125,6 @@ export default function App() {
   const [queueIndex, setQueueIndex] = useState<number>(-1);
   const [audioItem, setAudioItem] = useState<ActiveAudioItem | null>(null);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
-  const [audioTime, setAudioTime] = useState({ current: 0, duration: 0 });
   const [volume, setVolume] = useState(0.85);
   const [isMuted, setIsMuted] = useState(false);
   const [shuffle, setShuffle] = useState(false);
@@ -274,9 +292,121 @@ export default function App() {
     [loadRecommendations],
   );
 
+  const loadSongRadio = useCallback(
+    async (seedTrack: TrackItem, variation = 0, autoPlay = false) => {
+      const { queries, stationSubtitle } = buildSongRadioQueries(
+        seedTrack,
+        variation,
+      );
+
+      radioAbortRef.current?.abort();
+      const controller = new AbortController();
+      radioAbortRef.current = controller;
+
+      setRadioSeedTrack(seedTrack);
+      setRadioSubtitle(stationSubtitle);
+      setRadioVariation(variation);
+      setIsLoadingRadio(true);
+      setRadioError(null);
+      setActiveTab('radio');
+
+      try {
+        const res = await fetch('/api/recommendations', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            queries,
+            excludeIds: [seedTrack.id],
+            limit: 20,
+          }),
+        });
+        const data = (await res.json()) as {
+          tracks?: TrackItem[];
+          error?: string;
+        };
+        if (controller.signal.aborted) return;
+        if (!res.ok || !data.tracks) {
+          throw new Error(data.error || 'Could not build Song Radio station.');
+        }
+        // Keep the seed track anchored first so it plays like Spotify Song Radio
+        const stationList = [
+          seedTrack,
+          ...data.tracks.filter((t) => t.id !== seedTrack.id),
+        ];
+        setRadioTracks(stationList);
+        if (autoPlay && stationList.length > 0) {
+          setPlayQueue(stationList);
+          setQueueIndex(0);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setRadioError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load Song Radio right now.',
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoadingRadio(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleStartRadio = useCallback(
+    (track: TrackItem) => {
+      void loadSongRadio(track, 0, false);
+    },
+    [loadSongRadio],
+  );
+
+  const handleSaveRadioAsCrate = useCallback(
+    (name: string, tracksToSave: TrackItem[]) => {
+      const newCrate: CustomCrate = {
+        id: `crate_${Date.now().toString(36)}`,
+        name: name.slice(0, 48),
+        createdAt: Date.now(),
+        tracks: tracksToSave,
+      };
+      setCrates((prev) => [...prev, newCrate]);
+      setActiveCrateId(newCrate.id);
+      setActiveTab('crate');
+    },
+    [],
+  );
+
   const likedIds = useMemo(
     () => new Set(likedTracks.map((t) => t.id)),
     [likedTracks],
+  );
+
+  const recentPlaylistIds = useMemo(
+    () => new Set(recentPlaylists.map((p) => p.id)),
+    [recentPlaylists],
+  );
+
+  const playlistRecommendations = useMemo(
+    () =>
+      getRecommendedPlaylists({
+        catalog: RECOMMENDED_PLAYLIST_CATALOG,
+        category: playlistRecCategory,
+        activeMoodId: recMoodId,
+        likedTracks,
+        recentTracks,
+        recentPlaylistIds,
+        variation: playlistRecVariation,
+        limit: 8,
+      }),
+    [
+      playlistRecCategory,
+      recMoodId,
+      likedTracks,
+      recentTracks,
+      recentPlaylistIds,
+      playlistRecVariation,
+    ],
   );
 
   const activeCrate = useMemo(
@@ -429,8 +559,9 @@ export default function App() {
           artist: track.artist,
           coverArtUrl: track.coverArtUrl,
           sourceNote: `Full Audio · ${jobTrack?.probe?.codec || 'Transcode'}`,
+          initialDurationSec:
+            track.durationMs > 0 ? Math.round(track.durationMs / 1000) : 0,
         });
-        setAudioTime({ current: 0, duration: 0 });
         setIsAudioPlaying(true);
         return;
       }
@@ -449,8 +580,10 @@ export default function App() {
           artist: track.artist,
           coverArtUrl: track.coverArtUrl,
           sourceNote: cached.sourceLabel,
+          initialDurationSec:
+            cached.durationSec ??
+            (track.durationMs > 0 ? Math.round(track.durationMs / 1000) : 0),
         });
-        setAudioTime({ current: 0, duration: cached.durationSec ?? 0 });
         setIsAudioPlaying(true);
         return;
       }
@@ -471,10 +604,8 @@ export default function App() {
         coverArtUrl: track.coverArtUrl,
         sourceNote: 'Finding full song...',
         isResolving: true,
-      });
-      setAudioTime({
-        current: 0,
-        duration: track.durationMs > 0 ? Math.round(track.durationMs / 1000) : 0,
+        initialDurationSec:
+          track.durationMs > 0 ? Math.round(track.durationMs / 1000) : 0,
       });
       setIsAudioPlaying(true);
 
@@ -513,10 +644,7 @@ export default function App() {
             coverArtUrl: track.coverArtUrl,
             sourceNote: data.stream.sourceLabel,
             isResolving: false,
-          });
-          setAudioTime({
-            current: 0,
-            duration:
+            initialDurationSec:
               data.stream.durationSec ??
               (track.durationMs > 0 ? Math.round(track.durationMs / 1000) : 0),
           });
@@ -594,14 +722,17 @@ export default function App() {
     }
   }, [queueIndex, playQueue.length, repeatMode, jumpToQueueIndex]);
 
-  const handlePlayAll = (tracks: TrackItem[], useShuffle: boolean) => {
-    if (tracks.length === 0) return;
-    setShuffle(useShuffle);
-    const startIdx = useShuffle
-      ? Math.floor(Math.random() * tracks.length)
-      : 0;
-    jumpToQueueIndex(startIdx, tracks);
-  };
+  const handlePlayAll = useCallback(
+    (tracks: TrackItem[], useShuffle: boolean) => {
+      if (tracks.length === 0) return;
+      setShuffle(useShuffle);
+      const startIdx = useShuffle
+        ? Math.floor(Math.random() * tracks.length)
+        : 0;
+      jumpToQueueIndex(startIdx, tracks);
+    },
+    [jumpToQueueIndex],
+  );
 
   // Global keyboard shortcuts for playback
   useEffect(() => {
@@ -624,15 +755,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [audioItem, handleNextTrack, handlePrevTrack]);
 
-  const handleToggleLike = (track: TrackItem) => {
+  const handleToggleLike = useCallback((track: TrackItem) => {
     setLikedTracks((prev) => {
       const exists = prev.some((t) => t.id === track.id);
       if (exists) return prev.filter((t) => t.id !== track.id);
       return [track, ...prev];
     });
-  };
+  }, []);
 
-  const handleCreateCrate = (name: string) => {
+  const handleCreateCrate = useCallback((name: string) => {
     const newCrate: CustomCrate = {
       id: `crate_${Date.now().toString(36)}`,
       name: name.slice(0, 48),
@@ -642,17 +773,20 @@ export default function App() {
     setCrates((prev) => [...prev, newCrate]);
     setActiveCrateId(newCrate.id);
     setActiveTab('crate');
-  };
+  }, []);
 
-  const handleDeleteCrate = (crateId: string) => {
-    setCrates((prev) => prev.filter((c) => c.id !== crateId));
-    if (activeCrateId === crateId) {
-      setActiveCrateId(null);
-      setActiveTab('discover');
-    }
-  };
+  const handleDeleteCrate = useCallback(
+    (crateId: string) => {
+      setCrates((prev) => prev.filter((c) => c.id !== crateId));
+      if (activeCrateId === crateId) {
+        setActiveCrateId(null);
+        setActiveTab('discover');
+      }
+    },
+    [activeCrateId],
+  );
 
-  const handleAddToCrate = (crateId: string, track: TrackItem) => {
+  const handleAddToCrate = useCallback((crateId: string, track: TrackItem) => {
     setCrates((prev) =>
       prev.map((c) => {
         if (c.id !== crateId) return c;
@@ -660,9 +794,9 @@ export default function App() {
         return { ...c, tracks: [...c.tracks, track] };
       }),
     );
-  };
+  }, []);
 
-  const handleRemoveFromCrate = (crateId: string, trackId: string) => {
+  const handleRemoveFromCrate = useCallback((crateId: string, trackId: string) => {
     setCrates((prev) =>
       prev.map((c) =>
         c.id === crateId
@@ -670,7 +804,7 @@ export default function App() {
           : c,
       ),
     );
-  };
+  }, []);
 
   const startBatchDownload = async (batchTitle: string, chosenTracks: TrackItem[]) => {
     if (chosenTracks.length === 0) return;
@@ -706,22 +840,213 @@ export default function App() {
     }
   };
 
-  const handleToggleTrack = (trackId: string) => {
+  const handleToggleTrack = useCallback((trackId: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(trackId)) next.delete(trackId);
       else next.add(trackId);
       return next;
     });
-  };
+  }, []);
 
-  const handleSelectAll = (visibleIds: string[]) => {
+  const handleSelectAll = useCallback((visibleIds: string[]) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       for (const id of visibleIds) next.add(id);
       return next;
     });
-  };
+  }, []);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+  }, []);
+
+  const handleSelectTab = useCallback(
+    (tab: WorkspaceTab, crateId?: string | null) => {
+      setActiveTab(tab);
+      if (crateId !== undefined) setActiveCrateId(crateId);
+    },
+    [],
+  );
+
+  const handleOpenCookies = useCallback(() => setIsCookiesOpen(true), []);
+  const handleCloseCookies = useCallback(() => setIsCookiesOpen(false), []);
+  const handleCloseMobileNav = useCallback(() => setIsMobileNavOpen(false), []);
+  const handleOpenMobileNav = useCallback(() => setIsMobileNavOpen(true), []);
+  const handleToggleEqDrawer = useCallback(() => setIsEqDrawerOpen((o) => !o), []);
+  const handleCloseEqDrawer = useCallback(() => setIsEqDrawerOpen(false), []);
+  const handleClearRecentSearches = useCallback(() => setRecentSearches([]), []);
+
+  const handleLoadSpotifyUrlStable = useCallback(
+    (url: string) => {
+      void loadSpotifyUrl(url);
+    },
+    [loadSpotifyUrl],
+  );
+
+  const handleClearSearch = useCallback(() => {
+    setSearchQueryLabel(null);
+    setSearchResults([]);
+    setQueryInput('');
+    setTopBarError(null);
+  }, []);
+
+  const handleSelectRecMood = useCallback(
+    (moodId: RecommendationMoodId) => {
+      setRecMoodId(moodId);
+      setRecSeedTrack(null);
+      setRecSeedQuery(null);
+      setRecVariation(0);
+      void loadRecommendations({
+        moodId,
+        seedTrack: null,
+        seedQuery: null,
+        variation: 0,
+      });
+    },
+    [loadRecommendations],
+  );
+
+  const handleSubmitRecSeedQuery = useCallback(
+    (q: string) => {
+      setRecSeedQuery(q);
+      setRecSeedTrack(null);
+      setRecVariation(0);
+      setRecentSearches((prev) => normalizeRecentSearches(prev, q));
+      void loadRecommendations({
+        seedQuery: q,
+        seedTrack: null,
+        variation: 0,
+      });
+    },
+    [loadRecommendations],
+  );
+
+  const handleClearRecSeed = useCallback(() => {
+    setRecSeedTrack(null);
+    setRecSeedQuery(null);
+    setRecVariation(0);
+    void loadRecommendations({
+      seedTrack: null,
+      seedQuery: null,
+      variation: 0,
+    });
+  }, [loadRecommendations]);
+
+  const handleRefreshRecs = useCallback(() => {
+    const nextVar = recVariation + 1;
+    setRecVariation(nextVar);
+    void loadRecommendations({ variation: nextVar });
+  }, [recVariation, loadRecommendations]);
+
+  const handlePlayAllRecs = useCallback(
+    (tracks: TrackItem[]) => handlePlayAll(tracks, false),
+    [handlePlayAll],
+  );
+
+  const handleSelectPlaylistRecCategory = useCallback(
+    (cat: PlaylistRecCategory) => {
+      setPlaylistRecCategory(cat);
+      setPlaylistRecVariation(0);
+    },
+    [],
+  );
+
+  const handleRefreshPlaylistRecs = useCallback(() => {
+    setPlaylistRecVariation((v) => v + 1);
+  }, []);
+
+  const handleRefreshRadio = useCallback(() => {
+    if (radioSeedTrack) {
+      void loadSongRadio(radioSeedTrack, radioVariation + 1, false);
+    }
+  }, [radioSeedTrack, radioVariation, loadSongRadio]);
+
+  const handleDownloadSearchSelection = useCallback(() => {
+    const chosen = searchResults.filter((t) => selectedIds.has(t.id));
+    void startBatchDownload(
+      searchQueryLabel ? `Search - ${searchQueryLabel}` : 'Search Mix',
+      chosen,
+    );
+  }, [searchResults, selectedIds, searchQueryLabel, startBatchDownload]);
+
+  const handleVolumeChange = useCallback((v: number) => {
+    setVolume(v);
+    if (v > 0) setIsMuted(false);
+  }, []);
+
+  const handleToggleMute = useCallback(() => setIsMuted((m) => !m), []);
+  const handleToggleShuffle = useCallback(() => setShuffle((s) => !s), []);
+  const handleCycleRepeat = useCallback(
+    () =>
+      setRepeatMode((m) =>
+        m === 'off' ? 'all' : m === 'all' ? 'one' : 'off',
+      ),
+    [],
+  );
+
+  const handleFallbackToPreview = useCallback(() => {
+    setAudioItem((prev) => {
+      if (!prev) return prev;
+      if (prev.fallbackPreviewSrc) {
+        return {
+          ...prev,
+          mode: 'audio',
+          src: prev.fallbackPreviewSrc,
+          videoId: null,
+          sourceNote: '30s Preview',
+        };
+      }
+      return prev;
+    });
+  }, []);
+
+  const handleToggleLikeCurrent = useCallback(() => {
+    if (!audioItem) return;
+    const found = playQueue.find((t) => t.id === audioItem.trackId);
+    if (found) handleToggleLike(found);
+  }, [audioItem, playQueue, handleToggleLike]);
+
+  const handleStartRadioCurrent = useCallback(
+    (durationSec: number) => {
+      if (!audioItem) return;
+      const found =
+        playQueue.find((t) => t.id === audioItem.trackId) ??
+        ({
+          id: audioItem.trackId,
+          uri: `stream:${audioItem.trackId}`,
+          trackNumber: 1,
+          title: audioItem.title,
+          artist: audioItem.artist,
+          album: 'Single',
+          durationMs: Math.round((durationSec || 0) * 1000),
+          explicit: false,
+          coverArtUrl: audioItem.coverArtUrl,
+          audioPreviewUrl: audioItem.fallbackPreviewSrc,
+        } satisfies TrackItem);
+      handleStartRadio(found);
+    },
+    [audioItem, playQueue, handleStartRadio],
+  );
+
+  const handleClosePlayer = useCallback(() => {
+    streamAbortRef.current?.abort();
+    setIsAudioPlaying(false);
+    setAudioItem(null);
+  }, []);
+
+  const handleChangeEqGain = useCallback((bandIdx: number, gainDb: number) => {
+    setEqGains((prev) => prev.map((g, i) => (i === bandIdx ? gainDb : g)));
+  }, []);
+
+  const handleApplyEqPreset = useCallback((gains: number[]) => {
+    setEqGains(gains);
+  }, []);
+
+  const handleJumpToQueueIndex = useCallback(
+    (idx: number) => jumpToQueueIndex(idx),
+    [jumpToQueueIndex],
+  );
 
   const renderLibraryCollection = (
     title: string,
@@ -822,6 +1147,7 @@ export default function App() {
             crates={crates}
             onAddToCrate={handleAddToCrate}
             onRemoveFromCurrentCrate={removeHandler}
+            onStartRadio={handleStartRadio}
           />
         )}
       </div>
@@ -833,11 +1159,9 @@ export default function App() {
       <SidebarNav
         activeTab={activeTab}
         activeCrateId={activeCrateId}
-        onSelectTab={(tab, crateId) => {
-          setActiveTab(tab);
-          if (crateId !== undefined) setActiveCrateId(crateId);
-        }}
+        onSelectTab={handleSelectTab}
         hasActivePlaylist={Boolean(playlist)}
+        hasActiveRadio={Boolean(radioSeedTrack)}
         likedCount={likedTracks.length}
         crates={crates}
         onCreateCrate={handleCreateCrate}
@@ -850,9 +1174,9 @@ export default function App() {
             : 0
         }
         hasCookies={cookiesTxt.trim().length > 0}
-        onOpenCookies={() => setIsCookiesOpen(true)}
+        onOpenCookies={handleOpenCookies}
         isMobileOpen={isMobileNavOpen}
-        onCloseMobile={() => setIsMobileNavOpen(false)}
+        onCloseMobile={handleCloseMobileNav}
       />
 
       <div className="flex-1 min-w-0 flex flex-col pb-28">
@@ -862,12 +1186,12 @@ export default function App() {
           onSubmitQuery={(override) => void handleOmniSubmit(override)}
           isLoading={isLoadingTopBar}
           error={topBarError}
-          onOpenMobileNav={() => setIsMobileNavOpen(true)}
+          onOpenMobileNav={handleOpenMobileNav}
           isEqDrawerOpen={isEqDrawerOpen}
-          onToggleEqDrawer={() => setIsEqDrawerOpen((o) => !o)}
+          onToggleEqDrawer={handleToggleEqDrawer}
           hasActiveAudio={Boolean(audioItem)}
           recentSearches={recentSearches}
-          onClearRecentSearches={() => setRecentSearches([])}
+          onClearRecentSearches={handleClearRecentSearches}
           onPlaySuggestedTrack={(track, allSuggestions) => {
             setRecentSearches((prev) =>
               normalizeRecentSearches(prev, queryInput),
@@ -875,6 +1199,7 @@ export default function App() {
             void startPlaybackFromTrack(track, null, allSuggestions);
           }}
           onFindSimilarTrack={handleFindSimilarTrack}
+          onStartRadio={handleStartRadio}
         />
 
         <main className="mx-auto w-full max-w-[1200px] px-4 py-6 sm:px-6 space-y-6 flex-1">
@@ -889,7 +1214,7 @@ export default function App() {
 
           {activeTab === 'discover' && (
             <DiscoverView
-              onLoadSpotifyUrl={(url) => void loadSpotifyUrl(url)}
+              onLoadSpotifyUrl={handleLoadSpotifyUrlStable}
               recentPlaylists={recentPlaylists}
               searchQueryLabel={searchQueryLabel}
               searchResults={searchResults}
@@ -897,7 +1222,7 @@ export default function App() {
               selectedIds={selectedIds}
               onToggleTrack={handleToggleTrack}
               onSelectAll={handleSelectAll}
-              onClearSelection={() => setSelectedIds(new Set())}
+              onClearSelection={handleClearSelection}
               activeJob={activeJob}
               playingTrackKey={audioItem?.key ?? null}
               isAudioPlaying={isAudioPlaying}
@@ -910,69 +1235,28 @@ export default function App() {
               onFormatChange={setFormatId}
               sourceMode={sourceMode}
               onSourceModeChange={setSourceMode}
-              onDownloadSearchSelection={() => {
-                const chosen = searchResults.filter((t) =>
-                  selectedIds.has(t.id),
-                );
-                void startBatchDownload(
-                  searchQueryLabel ? `Search - ${searchQueryLabel}` : 'Search Mix',
-                  chosen,
-                );
-              }}
+              onDownloadSearchSelection={handleDownloadSearchSelection}
               isStartingJob={isStartingJob}
-              onClearSearch={() => {
-                setSearchQueryLabel(null);
-                setSearchResults([]);
-                setQueryInput('');
-                setTopBarError(null);
-              }}
+              onClearSearch={handleClearSearch}
               recMoodId={recMoodId}
-              onSelectRecMood={(moodId) => {
-                setRecMoodId(moodId);
-                setRecSeedTrack(null);
-                setRecSeedQuery(null);
-                setRecVariation(0);
-                void loadRecommendations({
-                  moodId,
-                  seedTrack: null,
-                  seedQuery: null,
-                  variation: 0,
-                });
-              }}
+              onSelectRecMood={handleSelectRecMood}
               recSeedTrack={recSeedTrack}
               recSeedQuery={recSeedQuery}
-              onSubmitRecSeedQuery={(q) => {
-                setRecSeedQuery(q);
-                setRecSeedTrack(null);
-                setRecVariation(0);
-                setRecentSearches((prev) => normalizeRecentSearches(prev, q));
-                void loadRecommendations({
-                  seedQuery: q,
-                  seedTrack: null,
-                  variation: 0,
-                });
-              }}
-              onClearRecSeed={() => {
-                setRecSeedTrack(null);
-                setRecSeedQuery(null);
-                setRecVariation(0);
-                void loadRecommendations({
-                  seedTrack: null,
-                  seedQuery: null,
-                  variation: 0,
-                });
-              }}
+              onSubmitRecSeedQuery={handleSubmitRecSeedQuery}
+              onClearRecSeed={handleClearRecSeed}
               recBasisLabel={recBasisLabel}
               recTracks={recTracks}
               isLoadingRecs={isLoadingRecs}
               recError={recError}
-              onRefreshRecs={() => {
-                const nextVar = recVariation + 1;
-                setRecVariation(nextVar);
-                void loadRecommendations({ variation: nextVar });
-              }}
-              onPlayAllRecs={(tracks) => handlePlayAll(tracks, false)}
+              onRefreshRecs={handleRefreshRecs}
+              onPlayAllRecs={handlePlayAllRecs}
               onFindSimilarTrack={handleFindSimilarTrack}
+              onStartRadio={handleStartRadio}
+              playlistRecCategory={playlistRecCategory}
+              onSelectPlaylistRecCategory={handleSelectPlaylistRecCategory}
+              playlistRecBasisLabel={playlistRecommendations.basisLabel}
+              recommendedPlaylists={playlistRecommendations.playlists}
+              onRefreshPlaylistRecs={handleRefreshPlaylistRecs}
             />
           )}
 
@@ -1006,7 +1290,7 @@ export default function App() {
                 selectedIds={selectedIds}
                 onToggleTrack={handleToggleTrack}
                 onSelectAll={handleSelectAll}
-                onClearSelection={() => setSelectedIds(new Set())}
+                onClearSelection={handleClearSelection}
                 activeJob={activeJob}
                 playingTrackKey={audioItem?.key ?? null}
                 isAudioPlaying={isAudioPlaying}
@@ -1017,8 +1301,35 @@ export default function App() {
                 onToggleLike={handleToggleLike}
                 crates={crates}
                 onAddToCrate={handleAddToCrate}
+                onStartRadio={handleStartRadio}
               />
             </div>
+          )}
+
+          {activeTab === 'radio' && radioSeedTrack && (
+            <SongRadioView
+              seedTrack={radioSeedTrack}
+              subtitle={radioSubtitle}
+              tracks={radioTracks}
+              isLoading={isLoadingRadio}
+              error={radioError}
+              selectedIds={selectedIds}
+              onToggleTrack={handleToggleTrack}
+              onSelectAll={handleSelectAll}
+              onClearSelection={handleClearSelection}
+              activeJob={activeJob}
+              playingTrackKey={audioItem?.key ?? null}
+              isAudioPlaying={isAudioPlaying}
+              onPlayTrack={startPlaybackFromTrack}
+              onPlayAll={handlePlayAll}
+              onRefresh={handleRefreshRadio}
+              onSaveAsCrate={handleSaveRadioAsCrate}
+              onStartRadio={handleStartRadio}
+              likedIds={likedIds}
+              onToggleLike={handleToggleLike}
+              crates={crates}
+              onAddToCrate={handleAddToCrate}
+            />
           )}
 
           {activeTab === 'liked' &&
@@ -1057,17 +1368,13 @@ export default function App() {
 
       <NowPlayingDrawer
         isOpen={isEqDrawerOpen}
-        onClose={() => setIsEqDrawerOpen(false)}
+        onClose={handleCloseEqDrawer}
         queue={playQueue}
         currentIndex={queueIndex}
-        onJumpToIndex={(idx) => jumpToQueueIndex(idx)}
+        onJumpToIndex={handleJumpToQueueIndex}
         eqGains={eqGains}
-        onChangeEqGain={(bandIdx, gainDb) =>
-          setEqGains((prev) =>
-            prev.map((g, i) => (i === bandIdx ? gainDb : g)),
-          )
-        }
-        onApplyEqPreset={(gains) => setEqGains(gains)}
+        onChangeEqGain={handleChangeEqGain}
+        onApplyEqPreset={handleApplyEqPreset}
         analyserNode={analyserNode}
         isPlaying={isAudioPlaying}
         activeMode={audioItem?.mode ?? null}
@@ -1076,8 +1383,6 @@ export default function App() {
       <AudioPlayerBar
         item={audioItem}
         isPlaying={isAudioPlaying}
-        currentTimeSec={audioTime.current}
-        durationSec={audioTime.duration}
         volume={volume}
         isMuted={isMuted}
         shuffle={shuffle}
@@ -1086,57 +1391,26 @@ export default function App() {
         isEqDrawerOpen={isEqDrawerOpen}
         eqGains={eqGains}
         onPlayStateChange={setIsAudioPlaying}
-        onTimeUpdate={(current, duration) =>
-          setAudioTime({ current, duration })
-        }
-        onVolumeChange={(v) => {
-          setVolume(v);
-          if (v > 0 && isMuted) setIsMuted(false);
-        }}
-        onToggleMute={() => setIsMuted((m) => !m)}
-        onToggleShuffle={() => setShuffle((s) => !s)}
-        onCycleRepeat={() =>
-          setRepeatMode((m) =>
-            m === 'off' ? 'all' : m === 'all' ? 'one' : 'off',
-          )
-        }
+        onVolumeChange={handleVolumeChange}
+        onToggleMute={handleToggleMute}
+        onToggleShuffle={handleToggleShuffle}
+        onCycleRepeat={handleCycleRepeat}
         onPrev={handlePrevTrack}
         onNext={handleNextTrack}
         onEnded={handleNextTrack}
-        onFallbackToPreview={() => {
-          setAudioItem((prev) => {
-            if (!prev) return prev;
-            if (prev.fallbackPreviewSrc) {
-              return {
-                ...prev,
-                mode: 'audio',
-                src: prev.fallbackPreviewSrc,
-                videoId: null,
-                sourceNote: '30s Preview',
-              };
-            }
-            return prev;
-          });
-        }}
-        onToggleLikeCurrent={() => {
-          if (!audioItem) return;
-          const found = playQueue.find((t) => t.id === audioItem.trackId);
-          if (found) handleToggleLike(found);
-        }}
-        onToggleEqDrawer={() => setIsEqDrawerOpen((o) => !o)}
+        onFallbackToPreview={handleFallbackToPreview}
+        onToggleLikeCurrent={handleToggleLikeCurrent}
+        onStartRadioCurrent={handleStartRadioCurrent}
+        onToggleEqDrawer={handleToggleEqDrawer}
         onAnalyserReady={setAnalyserNode}
-        onClose={() => {
-          streamAbortRef.current?.abort();
-          setIsAudioPlaying(false);
-          setAudioItem(null);
-        }}
+        onClose={handleClosePlayer}
       />
 
       <CookiesModal
         isOpen={isCookiesOpen}
         cookiesTxt={cookiesTxt}
         onSave={setCookiesTxt}
-        onClose={() => setIsCookiesOpen(false)}
+        onClose={handleCloseCookies}
       />
     </div>
   );

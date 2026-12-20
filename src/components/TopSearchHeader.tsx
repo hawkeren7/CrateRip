@@ -6,6 +6,7 @@ import {
   Loader2,
   Menu,
   Play,
+  Radio,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -28,6 +29,7 @@ interface TopSearchHeaderProps {
   onClearRecentSearches: () => void;
   onPlaySuggestedTrack: (track: TrackItem, allSuggestions: TrackItem[]) => void;
   onFindSimilarTrack: (track: TrackItem) => void;
+  onStartRadio: (track: TrackItem) => void;
 }
 
 const DEFAULT_COVER = '/src/assets/images/default_album_cover_1797432144430.jpg';
@@ -46,6 +48,7 @@ export function TopSearchHeader({
   onClearRecentSearches,
   onPlaySuggestedTrack,
   onFindSimilarTrack,
+  onStartRadio,
 }: TopSearchHeaderProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [suggestions, setSuggestions] = useState<TrackItem[]>([]);
@@ -189,7 +192,7 @@ export function TopSearchHeader({
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0B0E11]/95 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0B0E11]">
       <div className="mx-auto max-w-[1200px] px-4 py-3 sm:px-6">
         <div className="flex items-center gap-3">
           <button
@@ -378,6 +381,18 @@ export function TopSearchHeader({
                                 className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#9CA3AF] hover:bg-[#1DB954]/15 hover:text-[#4ADE80] cursor-pointer"
                               >
                                 <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Start Song Radio for ${track.title}`}
+                                title="Start Song Radio"
+                                onClick={() => {
+                                  onStartRadio(track);
+                                  setIsOpen(false);
+                                }}
+                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#9CA3AF] hover:bg-[#1DB954]/15 hover:text-[#4ADE80] cursor-pointer"
+                              >
+                                <Radio className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                               <span className="font-mono text-xs text-[#6B7280] tabular-nums shrink-0 pr-1">
                                 {formatDuration(track.durationMs)}

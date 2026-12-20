@@ -1,4 +1,5 @@
-import { ArrowUpRight, Disc3, Download, Play, X } from 'lucide-react';
+import { memo } from 'react';
+import { Disc3, Download, Play, X } from 'lucide-react';
 import { CURATED_PLAYLISTS } from '../data/curatedPlaylists.ts';
 import type {
   AudioFormatId,
@@ -10,8 +11,13 @@ import type {
   TrackItem,
 } from '../types/playlist.ts';
 import { AUDIO_PRESET_LIST } from '../utils/audio.ts';
-import type { RecommendationMoodId } from '../utils/recommendations.ts';
+import type {
+  PlaylistRecCategory,
+  PlaylistRecItem,
+  RecommendationMoodId,
+} from '../utils/recommendations.ts';
 import { RecommendationsSection } from './RecommendationsSection.tsx';
+import { RecommendedPlaylistsSection } from './RecommendedPlaylistsSection.tsx';
 import { TrackTable } from './TrackTable.tsx';
 
 interface DiscoverViewProps {
@@ -56,9 +62,15 @@ interface DiscoverViewProps {
   onRefreshRecs: () => void;
   onPlayAllRecs: (tracks: TrackItem[]) => void;
   onFindSimilarTrack: (track: TrackItem) => void;
+  onStartRadio: (track: TrackItem) => void;
+  playlistRecCategory: PlaylistRecCategory;
+  onSelectPlaylistRecCategory: (cat: PlaylistRecCategory) => void;
+  playlistRecBasisLabel: string;
+  recommendedPlaylists: PlaylistRecItem[];
+  onRefreshPlaylistRecs: () => void;
 }
 
-export function DiscoverView({
+export const DiscoverView = memo(function DiscoverView({
   onLoadSpotifyUrl,
   recentPlaylists,
   searchQueryLabel,
@@ -96,6 +108,12 @@ export function DiscoverView({
   onRefreshRecs,
   onPlayAllRecs,
   onFindSimilarTrack,
+  onStartRadio,
+  playlistRecCategory,
+  onSelectPlaylistRecCategory,
+  playlistRecBasisLabel,
+  recommendedPlaylists,
+  onRefreshPlaylistRecs,
 }: DiscoverViewProps) {
   const selectedSearchCount = searchResults.filter((t) =>
     selectedIds.has(t.id),
@@ -187,6 +205,7 @@ export function DiscoverView({
               onToggleLike={onToggleLike}
               crates={crates}
               onAddToCrate={onAddToCrate}
+              onStartRadio={onStartRadio}
             />
           )}
 
@@ -264,12 +283,22 @@ export function DiscoverView({
         onPlayTrack={(t, ctx) => onPlayTrack(t, null, ctx)}
         onPlayAll={onPlayAllRecs}
         onFindSimilar={onFindSimilarTrack}
+        onStartRadio={onStartRadio}
         playingTrackKey={playingTrackKey}
         isAudioPlaying={isAudioPlaying}
         likedIds={likedIds}
         onToggleLike={onToggleLike}
         crates={crates}
         onAddToCrate={onAddToCrate}
+      />
+
+      <RecommendedPlaylistsSection
+        category={playlistRecCategory}
+        onSelectCategory={onSelectPlaylistRecCategory}
+        basisLabel={playlistRecBasisLabel}
+        playlists={recommendedPlaylists}
+        onRefresh={onRefreshPlaylistRecs}
+        onLoadSpotifyUrl={onLoadSpotifyUrl}
       />
 
       {recentPlaylists.length > 0 && (
@@ -291,6 +320,8 @@ export function DiscoverView({
                     '/src/assets/images/default_album_cover_1797432144430.jpg'
                   }
                   alt={pl.title}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="h-14 w-14 shrink-0 rounded-md object-cover border border-white/10"
                 />
@@ -307,48 +338,6 @@ export function DiscoverView({
           </div>
         </section>
       )}
-
-      <section className="space-y-4">
-        <div className="flex items-baseline justify-between">
-          <h2 className="font-display text-lg font-semibold text-white">
-            Curated Spotify Playlists
-          </h2>
-          <span className="text-xs text-[#9CA3AF]">
-            Click any playlist to stream &amp; export
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {CURATED_PLAYLISTS.map((card) => (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() => onLoadSpotifyUrl(card.url)}
-              className="group flex flex-col justify-between rounded-xl border border-white/10 bg-[#12161B] p-4 text-left hover:border-white/25 hover:bg-[#171D24] transition-colors cursor-pointer"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2 text-xs text-[#9CA3AF]">
-                  <span>{card.genre}</span>
-                  <ArrowUpRight
-                    className="h-3.5 w-3.5 text-[#6B7280] group-hover:text-[#1DB954] transition-colors"
-                    aria-hidden="true"
-                  />
-                </div>
-                <div className="mt-2 font-display text-base font-semibold text-white">
-                  {card.title}
-                </div>
-                <p className="mt-1 text-xs text-[#9CA3AF] leading-relaxed">
-                  {card.subtitle}
-                </p>
-              </div>
-              <div className="mt-4 pt-3 border-t border-white/6 flex items-center justify-between text-xs font-medium text-[#D1D5DB]">
-                <span>Load into Player</span>
-                <Play className="h-3.5 w-3.5 text-[#1DB954]" aria-hidden="true" />
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
     </div>
   );
-}
+});

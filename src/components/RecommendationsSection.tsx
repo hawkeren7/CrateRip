@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { memo, useEffect, useState } from 'react';
 import {
   Heart,
   Loader2,
   Pause,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Sparkles,
@@ -34,6 +35,7 @@ interface RecommendationsSectionProps {
   onPlayTrack: (track: TrackItem, contextTracks: TrackItem[]) => void;
   onPlayAll: (tracks: TrackItem[]) => void;
   onFindSimilar: (track: TrackItem) => void;
+  onStartRadio: (track: TrackItem) => void;
   playingTrackKey: string | null;
   isAudioPlaying: boolean;
   likedIds: Set<string>;
@@ -42,7 +44,7 @@ interface RecommendationsSectionProps {
   onAddToCrate: (crateId: string, track: TrackItem) => void;
 }
 
-export function RecommendationsSection({
+export const RecommendationsSection = memo(function RecommendationsSection({
   moodId,
   onSelectMood,
   seedTrack,
@@ -57,6 +59,7 @@ export function RecommendationsSection({
   onPlayTrack,
   onPlayAll,
   onFindSimilar,
+  onStartRadio,
   playingTrackKey,
   isAudioPlaying,
   likedIds,
@@ -310,6 +313,8 @@ export function RecommendationsSection({
                   <img
                     src={track.coverArtUrl || DEFAULT_COVER}
                     alt={`${track.title} album art`}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
                     onError={(e) => {
@@ -381,6 +386,16 @@ export function RecommendationsSection({
                     className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#1DB954]/15 hover:text-[#4ADE80] transition-colors cursor-pointer"
                   >
                     <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={`Start Song Radio for ${track.title}`}
+                    title="Go to Song Radio"
+                    onClick={() => onStartRadio(track)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#6B7280] hover:bg-[#1DB954]/15 hover:text-[#4ADE80] transition-colors cursor-pointer"
+                  >
+                    <Radio className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
 
                   <div className="relative" data-rec-crate-menu>
@@ -455,4 +470,4 @@ export function RecommendationsSection({
       )}
     </section>
   );
-}
+});

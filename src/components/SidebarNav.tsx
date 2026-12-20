@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   Compass,
   Download,
@@ -9,6 +9,7 @@ import {
   Loader2,
   MonitorDown,
   Plus,
+  Radio,
   Settings2,
   Smartphone,
   Trash2,
@@ -29,6 +30,7 @@ interface SidebarNavProps {
   activeCrateId: string | null;
   onSelectTab: (tab: WorkspaceTab, crateId?: string | null) => void;
   hasActivePlaylist: boolean;
+  hasActiveRadio?: boolean;
   likedCount: number;
   crates: CustomCrate[];
   onCreateCrate: (name: string) => void;
@@ -40,11 +42,12 @@ interface SidebarNavProps {
   onCloseMobile: () => void;
 }
 
-export function SidebarNav({
+export const SidebarNav = memo(function SidebarNav({
   activeTab,
   activeCrateId,
   onSelectTab,
   hasActivePlaylist,
+  hasActiveRadio = false,
   likedCount,
   crates,
   onCreateCrate,
@@ -402,6 +405,22 @@ export function SidebarNav({
             </button>
           )}
 
+          {hasActiveRadio && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTab('radio');
+                onCloseMobile();
+              }}
+              className={navItemClass(activeTab === 'radio')}
+            >
+              <span className="flex items-center gap-2.5">
+                <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Song Radio</span>
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -575,14 +594,12 @@ export function SidebarNav({
               {exeProgress.downloading && exeProgress.totalBytes > 0 && (
                 <span
                   aria-hidden="true"
-                  className="absolute inset-y-0 left-0 bg-[#1DB954]/20 transition-all duration-150"
+                  className="absolute inset-0 bg-[#1DB954]/20 origin-left transition-transform duration-150"
                   style={{
-                    width: `${Math.min(
-                      100,
-                      Math.round(
-                        (exeProgress.loadedBytes / exeProgress.totalBytes) * 100,
-                      ),
-                    )}%`,
+                    transform: `scaleX(${Math.min(
+                      1,
+                      Math.max(0, exeProgress.loadedBytes / exeProgress.totalBytes),
+                    )})`,
                   }}
                 />
               )}
@@ -643,7 +660,9 @@ export function SidebarNav({
                   ? 'Downloading APK...'
                   : `Android .apk${
                       apkInfo.sizeBytes
-                        ? ` (${Math.round(apkInfo.sizeBytes / 1024)} KB)`
+                        ? apkInfo.sizeBytes >= 1024 * 1024
+                          ? ` (${(apkInfo.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`
+                          : ` (${Math.round(apkInfo.sizeBytes / 1024)} KB)`
                         : ''
                     }`}
               </span>
@@ -679,4 +698,4 @@ export function SidebarNav({
       )}
     </>
   );
-}
+});
