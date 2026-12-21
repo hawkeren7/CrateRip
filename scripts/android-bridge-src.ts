@@ -12,8 +12,14 @@ import {
   pickBestFullTrackCandidate,
 } from '../src/utils/audio.ts';
 import {
+  buildRadioStationSubtitle,
+  buildSongRadioQueries,
   dedupeAndFilterRecommendations,
+  extractYouTubeMusicRadioTracks,
+  pickBestDeezerArtist,
   roundRobinMergeTracks,
+  trackDedupKey,
+  type DeezerArtistCandidate,
 } from '../src/utils/recommendations.ts';
 import {
   extractPlaylistFromEmbedHtml,
@@ -50,6 +56,7 @@ const native = window.CrateRipNative;
 const originalFetch = window.fetch.bind(window);
 const searchCache = new Map<string, { at: number; tracks: TrackItem[] }>();
 const playlistCache = new Map<string, { at: number; data: PlaylistMetadata }>();
+const radioCache = new Map<string, { at: number; tracks: TrackItem[]; source: string }>();
 const androidJobs = new Map<string, DownloadJobState>();
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -470,6 +477,187 @@ async function handleApiRequest(url: URL, init?: RequestInit): Promise<Response>
         body.limit || 12,
       );
       return jsonResponse({ tracks, usedQueries: queries });
+    }
+
+    if (pathname === '/api/song-radio' && method === 'POST') {
+      const body = JSON.parse(String(init?.body || '{}')) as {
+        title?: string;
+        artist?: string;
+        album?: string;
+        durationMs?: number;
+        excludeIds?: string[];
+        variation?: number;
+        limit?: number;
+      };
+      const title = stripControlChars(String(body.title || ''), 180);
+      const artist = stripControlChars(String(body.artist || ''), 180);
+      if (!title || !artist) {
+        return jsonResponse({ error: 'Track title and artist are required.' }, 400);
+      }
+      const safeLimit = Math.max(1, Math.min(30, Math.floor(Number(body.limit) || 20)));
+      const variation = Math.max(0, Math.floor(Number(body.variation) || 0));
+      const durationMs = Number.isFinite(body.durationMs) ? Number(body.durationMs) : 0;
+      const excludeIds = new Set(Array.isArray(body.excludeIds) ? body.excludeIds : []);
+      const excludeKeys = new Set<string>([trackDedupKey(title, artist)]);
+      const cacheKey = `${artist.toLowerCase()}::${title.toLowerCase()}`;
+
+      const cached = radioCache.get(cacheKey);
+      if (cached && Date.now() - cached.at < 10 * 60 * 1000 && cached.tracks.length >= 5) {
+        const filtered = dedupeAndFilterRecommendations(cached.tracks, excludeIds, excludeKeys, 50);
+        const offset = filtered.length > safeLimit ? (variation * 6) % filtered.length : 0;
+        const rotated: TrackItem[] = [];
+        for (let i = 0; i < Math.min(safeLimit, filtered.length); i++) {
+          const t = filtered[(offset + i) % filtered.length];
+          rotated.push({ ...t, trackNumber: i + 1 });
+        }
+        return jsonResponse({
+          tracks: rotated,
+          subtitle: buildRadioStationSubtitle(rotated, artist),
+          source: cached.source,
+        });
+      }
+
+      // 1. Primary: Real YouTube Music RDAMVM radio mix
+      const ytmSeed = searchYouTubeMusic(artist, title, durationMs);
+      const seedVideoId = ytmSeed[0]?.videoId;
+      if (seedVideoId) {
+        const nxtRes = nativeFetch(
+          'https://music.youtube.com/youtubei/v1/next?prettyPrint=false',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              context: {
+                client: {
+                  clientName: 'WEB_REMIX',
+                  clientVersion: '1.20241120.01.00',
+                },
+              },
+              videoId: seedVideoId,
+              playlistId: `RDAMVM${seedVideoId}`,
+              enablePersistentPlaylistPanel: true,
+            }),
+          },
+        );
+        if (nxtRes.ok) {
+          try {
+            const parsed = JSON.parse(nxtRes.body) as unknown;
+            const pool = extractYouTubeMusicRadioTracks(parsed);
+            const filtered = dedupeAndFilterRecommendations(pool, excludeIds, excludeKeys, 50);
+            if (filtered.length >= 6) {
+              radioCache.set(cacheKey, {
+                at: Date.now(),
+                tracks: filtered,
+                source: 'youtube_radio',
+              });
+              const offset = filtered.length > safeLimit ? (variation * 6) % filtered.length : 0;
+              const picked: TrackItem[] = [];
+              for (let i = 0; i < Math.min(safeLimit, filtered.length); i++) {
+                const t = filtered[(offset + i) % filtered.length];
+                picked.push({ ...t, trackNumber: i + 1 });
+              }
+              return jsonResponse({
+                tracks: picked,
+                subtitle: buildRadioStationSubtitle(picked, artist),
+                source: 'youtube_radio',
+              });
+            }
+          } catch {
+            // Fall through to Deezer related artists
+          }
+        }
+      }
+
+      // 2. Secondary: Deezer related artists -> iTunes catalog search
+      const primary = artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]?.trim() || artist;
+      try {
+        const dzSearch = nativeFetch(
+          `https://api.deezer.com/search/artist?q=${encodeURIComponent(primary)}&limit=6`,
+        );
+        if (dzSearch.ok) {
+          const dzJson = JSON.parse(dzSearch.body) as { data?: DeezerArtistCandidate[] };
+          const best = pickBestDeezerArtist(dzJson.data ?? [], primary);
+          if (best) {
+            const relRes = nativeFetch(
+              `https://api.deezer.com/artist/${encodeURIComponent(String(best.id))}/related?limit=12`,
+            );
+            if (relRes.ok) {
+              const relJson = JSON.parse(relRes.body) as { data?: Array<{ name?: string }> };
+              const relNames = (relJson.data ?? [])
+                .map((a) => stripControlChars(a.name || '', 80))
+                .filter((n) => n.length >= 2);
+              if (relNames.length > 0) {
+                const groups: TrackItem[][] = [];
+                const start = (variation * 3) % relNames.length;
+                for (let i = 0; i < Math.min(4, relNames.length); i++) {
+                  try {
+                    groups.push(await searchItunes(relNames[(start + i) % relNames.length], 8));
+                  } catch {
+                    // Skip failed artist lookup
+                  }
+                }
+                if (groups.length > 0) {
+                  const merged = roundRobinMergeTracks(groups);
+                  const tracks = dedupeAndFilterRecommendations(
+                    merged,
+                    excludeIds,
+                    excludeKeys,
+                    safeLimit,
+                  );
+                  if (tracks.length > 0) {
+                    return jsonResponse({
+                      tracks,
+                      subtitle: buildRadioStationSubtitle(tracks, artist),
+                      source: 'deezer_related',
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Fall through to query fallback
+      }
+
+      // 3. Fallback: buildSongRadioQueries + iTunes search
+      const { queries } = buildSongRadioQueries(
+        {
+          id: 'seed',
+          uri: 'seed',
+          trackNumber: 1,
+          title,
+          artist,
+          album: body.album || 'Single',
+          durationMs,
+          explicit: false,
+          coverArtUrl: null,
+          audioPreviewUrl: null,
+        },
+        variation,
+      );
+      const groups: TrackItem[][] = [];
+      for (const q of queries) {
+        try {
+          groups.push(await searchItunes(q, 10));
+        } catch {
+          // Skip
+        }
+      }
+      if (groups.length === 0) {
+        return jsonResponse({ error: 'Song Radio unavailable offline.' }, 503);
+      }
+      const tracks = dedupeAndFilterRecommendations(
+        roundRobinMergeTracks(groups),
+        excludeIds,
+        excludeKeys,
+        safeLimit,
+      );
+      return jsonResponse({
+        tracks,
+        subtitle: buildRadioStationSubtitle(tracks, artist),
+        source: 'catalog_fallback',
+      });
     }
 
     if (pathname === '/api/playlist/fetch' && method === 'POST') {

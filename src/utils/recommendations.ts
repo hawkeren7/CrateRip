@@ -397,6 +397,194 @@ export function buildSongRadioQueries(
   return { queries: picked, stationSubtitle };
 }
 
+const ALLOWED_RADIO_ART_EXACT = new Set([
+  'i.scdn.co',
+  'cdn-images.dzcdn.net',
+  'lh3.googleusercontent.com',
+  'i.ytimg.com',
+]);
+
+const ALLOWED_RADIO_ART_SUFFIX = [
+  '.scdn.co',
+  '.spotifycdn.com',
+  '.mzstatic.com',
+  '.googleusercontent.com',
+  '.ytimg.com',
+];
+
+export function validateRadioArtUrl(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.port && parsed.port !== '443') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (ALLOWED_RADIO_ART_EXACT.has(host)) return parsed.toString();
+    if (
+      ALLOWED_RADIO_ART_SUFFIX.some(
+        (suffix) => host.endsWith(suffix) && host.length > suffix.length,
+      )
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseDurationTextToMs(text: string | null | undefined): number {
+  if (!text || typeof text !== 'string') return 0;
+  const parts = text
+    .trim()
+    .split(':')
+    .map((p) => Number(p));
+  if (parts.length < 2 || parts.length > 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) {
+    return 0;
+  }
+  const seconds =
+    parts.length === 3
+      ? parts[0] * 3600 + parts[1] * 60 + parts[2]
+      : parts[0] * 60 + parts[1];
+  return Math.round(seconds * 1000);
+}
+
+function upgradeGoogleThumbUrl(url: string): string {
+  if (url.includes('googleusercontent.com') && /=w\d+-h\d+/.test(url)) {
+    return url.replace(/=w\d+-h\d+[^?#]*/, '=w544-h544-l90-rj');
+  }
+  return url;
+}
+
+export function extractYouTubeMusicRadioTracks(payload: unknown): TrackItem[] {
+  const out: TrackItem[] = [];
+  const seenIds = new Set<string>();
+
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    const panel = obj.playlistPanelVideoRenderer as Record<string, unknown> | undefined;
+    if (panel && typeof panel === 'object') {
+      const videoId = typeof panel.videoId === 'string' ? panel.videoId.trim() : '';
+      if (/^[A-Za-z0-9_-]{11}$/.test(videoId) && !seenIds.has(videoId)) {
+        const titleRuns = (panel.title as { runs?: Array<{ text?: string }> } | undefined)?.runs;
+        const title = (titleRuns ?? []).map((r) => r.text ?? '').join('').trim();
+
+        const longRuns =
+          (panel.longBylineText as { runs?: Array<{ text?: string }> } | undefined)?.runs ?? [];
+        const shortRuns =
+          (panel.shortBylineText as { runs?: Array<{ text?: string }> } | undefined)?.runs ?? [];
+        const bylineRuns = longRuns.length > 0 ? longRuns : shortRuns;
+        const bylineParts = bylineRuns
+          .map((r) => (r.text ?? '').trim())
+          .filter(Boolean)
+          .join(' ')
+          .split(/\s*[•·]\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const artist = (bylineParts[0] || 'Unknown Artist')
+          .replace(/\s*\|\s*/g, ', ')
+          .slice(0, 180);
+        const rawAlbum =
+          bylineParts.length >= 2 && !/^\d[\d.,]*\s*(?:views|plays|likes|\d{4})/i.test(bylineParts[1])
+            ? bylineParts[1]
+            : 'Single';
+
+        const lengthRuns =
+          (panel.lengthText as { runs?: Array<{ text?: string }> } | undefined)?.runs ?? [];
+        const lengthText = lengthRuns[0]?.text ?? '';
+        const durationMs = parseDurationTextToMs(lengthText);
+
+        const thumbs =
+          (
+            panel.thumbnail as {
+              thumbnails?: Array<{ url?: string; width?: number; height?: number }>;
+            } | undefined
+          )?.thumbnails ?? [];
+        const bestThumb = thumbs
+          .filter((t) => typeof t.url === 'string' && t.url.length > 0)
+          .sort((a, b) => (b.width ?? 0) - (a.width ?? 0))[0]?.url;
+        const coverArtUrl = bestThumb
+          ? validateRadioArtUrl(upgradeGoogleThumbUrl(bestThumb))
+          : null;
+
+        // Exclude ultra-long DJ mixes, podcasts, and 0-title entries
+        if (title && (durationMs === 0 || (durationMs >= 45_000 && durationMs <= 12 * 60_000))) {
+          seenIds.add(videoId);
+          out.push({
+            id: `ytm_${videoId}`,
+            uri: `youtube:video:${videoId}`,
+            trackNumber: out.length + 1,
+            title: title.slice(0, 180),
+            artist,
+            album: rawAlbum.slice(0, 180),
+            durationMs,
+            explicit: false,
+            coverArtUrl,
+            audioPreviewUrl: null,
+          });
+        }
+      }
+    }
+    for (const val of Object.values(obj)) {
+      walk(val);
+    }
+  };
+
+  walk(payload);
+  return out;
+}
+
+export interface DeezerArtistCandidate {
+  id: number;
+  name: string;
+  nb_fan?: number;
+}
+
+export function pickBestDeezerArtist(
+  artists: DeezerArtistCandidate[],
+  targetName: string,
+): DeezerArtistCandidate | null {
+  const valid = (artists ?? []).filter((a) => a && typeof a.id === 'number' && typeof a.name === 'string');
+  if (valid.length === 0) return null;
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const targetNorm = norm(targetName);
+  const exact = valid
+    .filter((a) => norm(a.name) === targetNorm)
+    .sort((a, b) => (b.nb_fan ?? 0) - (a.nb_fan ?? 0));
+  if (exact.length > 0) return exact[0];
+  return [...valid].sort((a, b) => (b.nb_fan ?? 0) - (a.nb_fan ?? 0))[0];
+}
+
+export function buildRadioStationSubtitle(
+  tracks: TrackItem[],
+  seedArtist: string,
+): string {
+  const seedPrimary = primaryArtist(seedArtist);
+  const seedNorm = seedPrimary.toLowerCase();
+  const others: string[] = [];
+  const seen = new Set<string>([seedNorm]);
+  for (const t of tracks) {
+    const artist = primaryArtist(t.artist);
+    const key = artist.toLowerCase();
+    if (artist.length >= 2 && !seen.has(key)) {
+      seen.add(key);
+      others.push(artist);
+      if (others.length >= 3) break;
+    }
+  }
+  const display = [seedPrimary, ...others].filter(Boolean).slice(0, 3);
+  if (display.length > 1) {
+    return `With ${display.join(', ')} and more`;
+  }
+  return `Based on ${seedPrimary} and similar sounds`;
+}
+
 export type PlaylistRecCategory =
   | 'for_you'
   | 'all'

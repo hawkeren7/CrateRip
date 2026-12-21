@@ -38,6 +38,7 @@ interface SidebarNavProps {
   activeJobCount: number;
   hasCookies: boolean;
   onOpenCookies: () => void;
+  hasActiveAudio?: boolean;
   isMobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -55,6 +56,7 @@ export const SidebarNav = memo(function SidebarNav({
   activeJobCount,
   hasCookies,
   onOpenCookies,
+  hasActiveAudio = false,
   isMobileOpen,
   onCloseMobile,
 }: SidebarNavProps) {
@@ -680,12 +682,16 @@ export const SidebarNav = memo(function SidebarNav({
 
   return (
     <>
-      <aside className="hidden lg:block w-[248px] shrink-0 sticky top-0 h-screen">
+      <aside
+        className={`hidden lg:block w-[248px] shrink-0 sticky top-0 h-screen bg-[#0E1217] ${
+          hasActiveAudio ? 'pb-[88px]' : ''
+        }`}
+      >
         {content}
       </aside>
 
       {isMobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+        <div className="fixed inset-0 z-[60] flex lg:hidden">
           <div
             className="fixed inset-0 bg-black/70"
             onClick={onCloseMobile}

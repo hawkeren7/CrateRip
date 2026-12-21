@@ -5,7 +5,7 @@ import { createServer as createViteServer } from 'vite';
 import { createApiApp } from './server/createApiApp.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const WIN_EXE_PATH = path.resolve(__dirname, 'dist-exe', 'CrateRip-win-x64.exe');
 const ANDROID_APK_PATH = path.resolve(__dirname, 'dist-exe', 'CrateRip-android.apk');
 

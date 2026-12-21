@@ -294,35 +294,39 @@ export default function App() {
 
   const loadSongRadio = useCallback(
     async (seedTrack: TrackItem, variation = 0, autoPlay = false) => {
-      const { queries, stationSubtitle } = buildSongRadioQueries(
-        seedTrack,
-        variation,
-      );
+      const { stationSubtitle } = buildSongRadioQueries(seedTrack, variation);
 
       radioAbortRef.current?.abort();
       const controller = new AbortController();
       radioAbortRef.current = controller;
 
       setRadioSeedTrack(seedTrack);
-      setRadioSubtitle(stationSubtitle);
+      setRadioSubtitle(
+        variation === 0 ? `Finding songs similar to ${seedTrack.title}...` : stationSubtitle,
+      );
       setRadioVariation(variation);
       setIsLoadingRadio(true);
       setRadioError(null);
       setActiveTab('radio');
 
       try {
-        const res = await fetch('/api/recommendations', {
+        const res = await fetch('/api/song-radio', {
           method: 'POST',
           signal: controller.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            queries,
+            title: seedTrack.title,
+            artist: seedTrack.artist,
+            album: seedTrack.album,
+            durationMs: seedTrack.durationMs,
             excludeIds: [seedTrack.id],
+            variation,
             limit: 20,
           }),
         });
         const data = (await res.json()) as {
           tracks?: TrackItem[];
+          subtitle?: string;
           error?: string;
         };
         if (controller.signal.aborted) return;
@@ -335,6 +339,9 @@ export default function App() {
           ...data.tracks.filter((t) => t.id !== seedTrack.id),
         ];
         setRadioTracks(stationList);
+        if (data.subtitle) {
+          setRadioSubtitle(data.subtitle);
+        }
         if (autoPlay && stationList.length > 0) {
           setPlayQueue(stationList);
           setQueueIndex(0);
@@ -1175,6 +1182,7 @@ export default function App() {
         }
         hasCookies={cookiesTxt.trim().length > 0}
         onOpenCookies={handleOpenCookies}
+        hasActiveAudio={Boolean(audioItem)}
         isMobileOpen={isMobileNavOpen}
         onCloseMobile={handleCloseMobileNav}
       />

@@ -107,8 +107,8 @@ for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
 const manifestXml = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.craterip.player"
-    android:versionCode="4"
-    android:versionName="1.3.0">
+    android:versionCode="5"
+    android:versionName="1.4.0">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
@@ -251,6 +251,10 @@ public class MainActivity extends Activity {
             || h.equals("www.jiosaavn.com")
             || h.equals("jiosaavn.com")
             || h.equals("music.youtube.com")
+            || h.equals("api.deezer.com")
+            || h.equals("cdn-images.dzcdn.net")
+            || h.equals("lh3.googleusercontent.com")
+            || h.equals("i.ytimg.com")
             || h.equals("api.audius.co")
             || h.equals("aac.saavncdn.com")
             || h.equals("audio-ssl.itunes.apple.com")
@@ -261,6 +265,8 @@ public class MainActivity extends Activity {
             || h.endsWith(".itunes.apple.com")
             || h.endsWith(".scdn.co")
             || h.endsWith(".spotifycdn.com")
+            || h.endsWith(".googleusercontent.com")
+            || h.endsWith(".ytimg.com")
             || h.endsWith(".audius.co");
     }
 
@@ -596,7 +602,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
-        s.setUserAgentString(USER_AGENT + " CrateRipAndroid/1.3");
+        s.setUserAgentString(USER_AGENT + " CrateRipAndroid/1.4");
 
         CookieManager.getInstance().setAcceptCookie(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {

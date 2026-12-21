@@ -11,6 +11,7 @@ import { stripControlChars } from '../src/utils/spotify.ts';
 import {
   createDownloadJob,
   fetchRecommendedTracks,
+  fetchSongRadioTracks,
   fetchSpotifyPlaylist,
   fetchVerifiedPreviewResponse,
   getJobRecord,
@@ -286,6 +287,38 @@ export function createApiApp(options?: {
         err instanceof Error
           ? err.message
           : 'Unable to load song recommendations.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.post('/api/song-radio', searchLimiter, async (req, res) => {
+    try {
+      const body = req.body as {
+        title?: unknown;
+        artist?: unknown;
+        album?: unknown;
+        durationMs?: unknown;
+        excludeIds?: unknown;
+        variation?: unknown;
+        limit?: unknown;
+      };
+      const result = await fetchSongRadioTracks({
+        title: typeof body?.title === 'string' ? body.title : '',
+        artist: typeof body?.artist === 'string' ? body.artist : '',
+        album: typeof body?.album === 'string' ? body.album : undefined,
+        durationMs: typeof body?.durationMs === 'number' ? body.durationMs : 0,
+        excludeIds: Array.isArray(body?.excludeIds)
+          ? body.excludeIds.filter((id): id is string => typeof id === 'string')
+          : [],
+        variation: typeof body?.variation === 'number' ? body.variation : 0,
+        limit: typeof body?.limit === 'number' ? body.limit : 20,
+      });
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Unable to build Song Radio right now.';
       res.status(400).json({ error: message });
     }
   });

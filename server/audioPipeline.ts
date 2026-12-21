@@ -36,8 +36,14 @@ import {
   validateTrustedPreviewAudioUrl,
 } from '../src/utils/spotify.ts';
 import {
+  buildRadioStationSubtitle,
+  buildSongRadioQueries,
   dedupeAndFilterRecommendations,
+  extractYouTubeMusicRadioTracks,
+  pickBestDeezerArtist,
   roundRobinMergeTracks,
+  trackDedupKey,
+  type DeezerArtistCandidate,
 } from '../src/utils/recommendations.ts';
 
 const execFileAsync = promisify(execFile);
@@ -80,6 +86,10 @@ export interface InternalJobRecord {
 const playlistCache = new Map<string, CachedPlaylist>();
 const searchCache = new Map<string, CachedSearch>();
 const ytmCache = new Map<string, { fetchedAt: number; candidates: YtmCandidate[] }>();
+const songRadioCache = new Map<
+  string,
+  { fetchedAt: number; tracks: TrackItem[]; source: 'youtube_radio' | 'deezer_related' }
+>();
 const activeJobs = new Map<string, InternalJobRecord>();
 
 export function assertValidTrackId(id: string): string {
@@ -353,6 +363,227 @@ export async function fetchRecommendedTracks(params: {
   );
 
   return { tracks, usedQueries: safeQueries };
+}
+
+async function fetchYouTubeMusicRadioPool(
+  artist: string,
+  title: string,
+  durationMs: number,
+): Promise<TrackItem[]> {
+  try {
+    const candidates = await searchYouTubeMusicCandidates(artist, title, durationMs);
+    const seedVideoId = candidates[0]?.videoId;
+    if (!seedVideoId) return [];
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const res = await fetch(
+        'https://music.youtube.com/youtubei/v1/next?prettyPrint=false',
+        {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': USER_AGENT,
+          },
+          body: JSON.stringify({
+            context: {
+              client: {
+                clientName: 'WEB_REMIX',
+                clientVersion: '1.20241120.01.00',
+              },
+            },
+            videoId: seedVideoId,
+            playlistId: `RDAMVM${seedVideoId}`,
+            enablePersistentPlaylistPanel: true,
+          }),
+        },
+      );
+      if (!res.ok) return [];
+      const json = (await res.json()) as unknown;
+      return extractYouTubeMusicRadioTracks(json);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDeezerRelatedArtistNames(artist: string): Promise<string[]> {
+  const primary = artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]?.trim() || artist.trim();
+  if (primary.length < 2) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const searchRes = await fetch(
+      `https://api.deezer.com/search/artist?q=${encodeURIComponent(primary)}&limit=6`,
+      { signal: controller.signal, headers: { 'User-Agent': USER_AGENT } },
+    );
+    if (!searchRes.ok) return [];
+    const searchJson = (await searchRes.json()) as { data?: DeezerArtistCandidate[] };
+    const matched = pickBestDeezerArtist(searchJson.data ?? [], primary);
+    if (!matched) return [];
+
+    const relRes = await fetch(
+      `https://api.deezer.com/artist/${encodeURIComponent(String(matched.id))}/related?limit=12`,
+      { signal: controller.signal, headers: { 'User-Agent': USER_AGENT } },
+    );
+    if (!relRes.ok) return [];
+    const relJson = (await relRes.json()) as { data?: Array<{ name?: string }> };
+    return (relJson.data ?? [])
+      .map((a) => stripControlChars(a.name || '', 80))
+      .filter((n) => n.length >= 2);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchSongRadioTracks(params: {
+  title: string;
+  artist: string;
+  album?: string;
+  durationMs?: number;
+  excludeIds?: string[];
+  variation?: number;
+  limit?: number;
+}): Promise<{
+  tracks: TrackItem[];
+  subtitle: string;
+  source: 'youtube_radio' | 'deezer_related' | 'catalog_fallback';
+}> {
+  const title = stripControlChars(params.title || '', 180);
+  const artist = stripControlChars(params.artist || '', 180);
+  if (title.length < 1 || artist.length < 1) {
+    throw new Error('Track title and artist are required for Song Radio.');
+  }
+
+  const safeLimit = Math.max(1, Math.min(30, Math.floor(Number(params.limit) || 20)));
+  const variation = Math.max(0, Math.floor(Number(params.variation) || 0));
+  const durationMs = Number.isFinite(params.durationMs) ? Number(params.durationMs) : 0;
+  const excludeIds = new Set(
+    (params.excludeIds ?? [])
+      .filter((id) => typeof id === 'string' && id.length <= 80)
+      .slice(0, 200),
+  );
+  const excludeKeys = new Set<string>([trackDedupKey(title, artist)]);
+  const cacheKey = `${artist.toLowerCase()}::${title.toLowerCase()}`;
+
+  const cached = songRadioCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000 && cached.tracks.length >= 5) {
+    const filtered = dedupeAndFilterRecommendations(
+      cached.tracks,
+      excludeIds,
+      excludeKeys,
+      50,
+    );
+    const offset = filtered.length > safeLimit ? (variation * 6) % filtered.length : 0;
+    const rotated: TrackItem[] = [];
+    for (let i = 0; i < Math.min(safeLimit, filtered.length); i++) {
+      const t = filtered[(offset + i) % filtered.length];
+      rotated.push({ ...t, trackNumber: i + 1 });
+    }
+    return {
+      tracks: rotated,
+      subtitle: buildRadioStationSubtitle(rotated, artist),
+      source: cached.source,
+    };
+  }
+
+  // 1. Primary: Real YouTube Music RDAMVM song-level radio mix (works for every genre & language)
+  const ytmPool = await fetchYouTubeMusicRadioPool(artist, title, durationMs);
+  const ytmFiltered = dedupeAndFilterRecommendations(
+    ytmPool,
+    excludeIds,
+    excludeKeys,
+    50,
+  );
+  if (ytmFiltered.length >= 6) {
+    songRadioCache.set(cacheKey, {
+      fetchedAt: Date.now(),
+      tracks: ytmFiltered,
+      source: 'youtube_radio',
+    });
+    const offset = ytmFiltered.length > safeLimit ? (variation * 6) % ytmFiltered.length : 0;
+    const picked: TrackItem[] = [];
+    for (let i = 0; i < Math.min(safeLimit, ytmFiltered.length); i++) {
+      const t = ytmFiltered[(offset + i) % ytmFiltered.length];
+      picked.push({ ...t, trackNumber: i + 1 });
+    }
+    return {
+      tracks: picked,
+      subtitle: buildRadioStationSubtitle(picked, artist),
+      source: 'youtube_radio',
+    };
+  }
+
+  // 2. Secondary: Real Deezer listener-affinity related artists
+  const relatedNames = await fetchDeezerRelatedArtistNames(artist);
+  if (relatedNames.length > 0) {
+    const startIdx = (variation * 3) % relatedNames.length;
+    const pickedArtists: string[] = [];
+    for (let i = 0; i < Math.min(5, relatedNames.length); i++) {
+      pickedArtists.push(relatedNames[(startIdx + i) % relatedNames.length]);
+    }
+    const settled = await Promise.allSettled(
+      pickedArtists.map((name) => searchMusicCatalog(name, 8)),
+    );
+    const groups = settled
+      .filter((r): r is PromiseFulfilledResult<TrackItem[]> => r.status === 'fulfilled')
+      .map((r) => r.value);
+    if (groups.length > 0) {
+      const merged = roundRobinMergeTracks(groups);
+      const tracks = dedupeAndFilterRecommendations(
+        merged,
+        excludeIds,
+        excludeKeys,
+        safeLimit,
+      );
+      if (tracks.length > 0) {
+        return {
+          tracks,
+          subtitle: buildRadioStationSubtitle(tracks, artist),
+          source: 'deezer_related',
+        };
+      }
+    }
+  }
+
+  // 3. Final fallback: curated artist affinity & seed queries
+  const { queries } = buildSongRadioQueries(
+    {
+      id: 'seed',
+      uri: 'seed',
+      trackNumber: 1,
+      title,
+      artist,
+      album: params.album || 'Single',
+      durationMs,
+      explicit: false,
+      coverArtUrl: null,
+      audioPreviewUrl: null,
+    },
+    variation,
+  );
+  const fallback = await fetchRecommendedTracks({
+    queries,
+    excludeIds: Array.from(excludeIds),
+    limit: Math.min(24, safeLimit),
+  });
+  const cleaned = dedupeAndFilterRecommendations(
+    fallback.tracks,
+    excludeIds,
+    excludeKeys,
+    safeLimit,
+  );
+  return {
+    tracks: cleaned,
+    subtitle: buildRadioStationSubtitle(cleaned, artist),
+    source: 'catalog_fallback',
+  };
 }
 
 async function ensureYtDlpBinary(): Promise<string> {
